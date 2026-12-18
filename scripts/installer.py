@@ -1,0 +1,109 @@
+"""Build a per-user x64 MSI from the packaged Windows ZIP with WiX 3.14.1.
+
+Run python scripts/installer.py path/to/vkssh-Windows-x64-VERSION-test.zip
+Set WIX_BIN to the folder containing candle.exe and light.exe.
+"""
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parents[1]
+UPGRADE = uuid.UUID('c405dcc4-456e-43c0-998c-56f0135a6eb2')
+add = ET.SubElement
+
+
+def marker(component, name):
+    add(component, 'RegistryValue', Root='HKCU', Key=r'Software\vkssh\Installer',
+        Name=name, Type='integer', Value='1', KeyPath='yes')
+
+
+def author(bundle, work, version):
+    wix = ET.Element('Wix', xmlns='http://schemas.microsoft.com/wix/2006/wi')
+    product = add(wix, 'Product', Id='*', Name='vkssh', Manufacturer='vkssh contributors',
+                  Language='1033', Version=version, UpgradeCode=str(UPGRADE))
+    add(product, 'Package', InstallerVersion='500', Compressed='yes',
+        InstallScope='perUser', InstallPrivileges='limited')
+    add(product, 'MajorUpgrade', DowngradeErrorMessage='A newer version of vkssh is already installed.')
+    add(product, 'MediaTemplate', EmbedCab='yes', CompressionLevel='high')
+    add(product, 'Icon', Id='vkssh.ico', SourceFile=str(ROOT / 'windows/runner/resources/app_icon.ico'))
+    add(product, 'Property', Id='ARPPRODUCTICON', Value='vkssh.ico')
+    add(product, 'Property', Id='ARPURLINFOABOUT', Value='https://github.com/Hollow288/vkssh')
+    add(product, 'UIRef', Id='WixUI_Minimal')
+    add(product, 'WixVariable', Id='WixUILicenseRtf', Value='license.rtf')
+    license_text = (ROOT / 'LICENSE').read_text(encoding='ascii')
+    (work / 'license.rtf').write_text(
+        r'{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\f0\fs18 ' +
+        license_text.replace('\n', '\\par\n') + '}', encoding='ascii')
+    target = add(product, 'Directory', Id='TARGETDIR', Name='SourceDir')
+    add(target, 'Directory', Id='ProgramMenuFolder')
+    programs = add(target, 'Directory', Id='UserProgramFilesFolder')
+    install = add(programs, 'Directory', Id='INSTALLDIR', Name='vkssh')
+    dirs = {PurePosixPath('.'): install}
+    feature = add(product, 'Feature', Id='Client', Title='vkssh', Level='1')
+
+    def component(directory, key):
+        guid = uuid.uuid5(UPGRADE, key.lower())
+        cid = 'C' + guid.hex
+        comp = add(directory, 'Component', Id=cid, Guid=str(guid), Win64='yes')
+        marker(comp, cid)
+        add(feature, 'ComponentRef', Id=cid)
+        return comp
+
+    # Only the curated ZIP is included. Never harvest the build directory.
+    with zipfile.ZipFile(bundle) as z:
+        if f'{bundle.stem}/vkssh.exe' not in z.namelist():
+            raise ValueError('Missing vkssh.exe')
+        for entry in sorted(z.namelist()):
+            rel = PurePosixPath(entry).relative_to(bundle.stem)
+            if '..' in rel.parts or '\\' in entry or ':' in entry or not rel.name:
+                raise ValueError('Invalid archive path')
+            for parent in reversed(rel.parents):
+                if parent not in dirs:
+                    dirs[parent] = add(dirs[parent.parent], 'Directory',
+                                       Id=f'D{len(dirs)}', Name=parent.name)
+            comp = component(dirs[rel.parent], 'file/' + str(rel))
+            fid = 'F' + hashlib.sha256(str(rel).encode()).hexdigest()[:24]
+            (work / fid).write_bytes(z.read(entry))
+            # Bundle typefaces as language-neutral resources, never system fonts.
+            attrs = {'DefaultLanguage': '0'} if rel.suffix == '.ttf' else {}
+            add(comp, 'File', Id=fid, Source=fid, Name=rel.name, **attrs)
+            if str(rel) == 'vkssh.exe':
+                add(comp, 'Shortcut', Id='StartMenu', Directory='ProgramMenuFolder',
+                    Name='vkssh', WorkingDirectory='INSTALLDIR', Target='[INSTALLDIR]vkssh.exe',
+                    Icon='vkssh.ico')
+    # Remove empty application directories on uninstall. Profiles are elsewhere.
+    cleanup = component(install, 'cleanup')
+    for directory in dirs.values():
+        did = directory.get('Id')
+        add(cleanup, 'RemoveFolder', Id='Remove' + did, Directory=did, On='uninstall')
+    ET.ElementTree(wix).write(work / 'vkssh.wxs', encoding='utf-8', xml_declaration=True)
+
+
+def build(bundle):
+    version = re.fullmatch(r'vkssh-Windows-x64-(\d+\.\d+\.\d+)-test', bundle.stem).group(1)
+    tools = Path(os.environ['WIX_BIN']).resolve()
+    dest = bundle.with_suffix('.msi')
+    with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='installer-') as tmp:
+        work = Path(tmp)
+        author(bundle, work, version)
+        subprocess.run([tools / 'candle.exe', '-nologo', '-arch', 'x64', 'vkssh.wxs'],
+                       cwd=work, check=True)
+        subprocess.run([tools / 'light.exe', '-nologo', '-spdb', '-ext', 'WixUIExtension',
+                        '-cultures:en-us', 'vkssh.wixobj', '-out', dest], cwd=work, check=True)
+    sums = dest.with_name(f'vkssh-{version}-SHA256.txt')
+    lines = sums.read_text(encoding='ascii').splitlines() if sums.exists() else []
+    lines = [line for line in lines if not line.endswith('  ' + dest.name)]
+    lines.append(hashlib.sha256(dest.read_bytes()).hexdigest() + '  ' + dest.name)
+    sums.write_text('\n'.join(lines) + '\n', encoding='ascii')
+    print(dest.name, dest.stat().st_size)
+
+
+if __name__ == '__main__':
+    build(Path(sys.argv[1]).resolve())

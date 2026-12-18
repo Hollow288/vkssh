@@ -1,0 +1,5 @@
+{
+  "name": "vkssh-local-fixtures",
+  "private": true,
+  "devDependencies": { "ssh2": "1.17.0" }
+}

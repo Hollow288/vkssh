@@ -1,0 +1,579 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' show AppExitResponse;
+import 'dart:ui' as ui_image show ImageDescriptor, ImmutableBuffer, Image;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent, GestureBinding;
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:xterm/xterm.dart';
+import 'package:path/path.dart' as paths;
+import 'engine.dart';
+
+part 'library.dart';
+part 'snippets.dart';
+part 'transfer.dart';
+part 'transfer_pane.dart';
+part 'preview.dart';
+part 'workspace.dart';
+part 'chrome.dart';
+part 'app_menu.dart';
+part 'metrics.dart';
+part 'dock.dart';
+part 'path_bar.dart';
+part 'settings.dart';
+part 'sync.dart';
+part 'palette.dart';
+
+typedef L = LucideIcons;
+const mono = 'JetBrains Mono';
+const navNames = ['主机', '代理', '快捷指令', '外观与字体', '账户与同步', '已知主机'];
+const navIcons = [
+  L.server,
+  L.route,
+  L.squareTerminal,
+  L.palette,
+  L.cloud,
+  L.shieldCheck,
+];
+const collections = ['hosts', 'proxies', 'items'];
+const gap = SizedBox(width: 8, height: 8);
+const radius = BorderRadius.all(Radius.circular(6));
+String uid() => List.generate(
+  16,
+  (_) => math.Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
+).join();
+J blank(String name) => {
+  'name': name,
+  'hosts': [],
+  'proxies': [],
+  'items': <J>[
+    {'name': '系统检查', 'id': 'sys', 'dir': true, 'parent': ''},
+    for (final x in [
+      ('磁盘使用情况', 'df -h', 'sys'),
+      ('负载与运行时间', 'uptime', 'sys'),
+      ('当前目录', 'pwd', ''),
+    ])
+      {'name': x.$1, 'cmd': x.$2, 'parent': x.$3, 'id': uid()},
+  ],
+  'known': <String, dynamic>{},
+  'sync': <String, dynamic>{},
+};
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const DeskApp());
+}
+
+class DeskApp extends StatelessWidget {
+  const DeskApp({super.key, this.seed, this.engine});
+  final Engine? engine;
+  final J? seed;
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'vkssh',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData.dark(useMaterial3: true),
+    home: Desk(seed: seed, engine: engine),
+  );
+}
+
+class Desk extends StatefulWidget {
+  const Desk({super.key, this.seed, this.engine});
+  final Engine? engine;
+  final J? seed;
+  @override
+  State<Desk> createState() => _Desk();
+}
+
+class _Desk extends State<Desk> {
+  late final Engine core = widget.engine ?? Engine();
+  J data = {};
+  bool loaded = false;
+  String? failure;
+  List get people => data['people'];
+  J get p => people[data['user'] ?? 0];
+  J get ui => data['ui'];
+  J get palette => ui['theme'] == 'custom' ? ui['custom'] : const {};
+  bool get dark => (palette['base'] ?? ui['theme']) != 'light';
+  Color get bg =>
+      tone('paper', dark ? const Color(0xff111315) : const Color(0xfff5f8f9));
+  Color get surface =>
+      tone('surface', dark ? const Color(0xff1b1d21) : const Color(0xfff1f5f6));
+  Color get rail =>
+      tone('sidebg', dark ? const Color(0xff16181b) : const Color(0xfff3f7f8));
+  Color get topBg =>
+      tone('barbg', dark ? const Color(0xff202226) : const Color(0xffd7e1e5));
+  Color get ink =>
+      tone('ink', dark ? const Color(0xffe1e5e9) : const Color(0xff243643));
+  Color get muted =>
+      tone('muted', dark ? const Color(0xffa5adb7) : const Color(0xff536775));
+  Color get green =>
+      tone('green', dark ? const Color(0xff60d9b2) : const Color(0xff007964));
+  Color get blue =>
+      tone('blue', dark ? const Color(0xff7eb0ff) : const Color(0xff3979cb));
+  Color get line =>
+      tone('line', dark ? const Color(0xff2d3136) : const Color(0xffd6e0e4));
+  Color get black => tone(
+    'terminal',
+    dark ? const Color(0xff0b0c0e) : const Color(0xffe7eef1),
+  );
+  Color get red =>
+      tone('error', dark ? const Color(0xffff9184) : const Color(0xffae302e));
+  Color get inputFill =>
+      tone('input', dark ? const Color(0xff111315) : Colors.white);
+  Color get activeBg => green.withValues(alpha: .11);
+  String get font => ui['font'] ?? mono;
+  double get size => (ui['size'] ?? (compact ? 13 : 14)).toDouble();
+  bool compact = false, wide = false, maximized = false;
+  double get editorWidth => MediaQuery.sizeOf(context).width >= 1450
+      ? 370
+      : wide
+      ? 336
+      : 307;
+  int page = 0, sessionId = 0;
+  bool listing = false, advanced = false;
+  String group = '', folder = '', query = '';
+  J? draft;
+  int draftNo = 0;
+  final terminals = <Session>[];
+  Session? transfer;
+  Iterable<Session> get sessions => [...terminals, ?transfer];
+  bool get hasSessions =>
+      terminals.isNotEmpty || transfer?.host.isNotEmpty == true;
+  final advancedKey = GlobalKey();
+  MenuController? openMenu;
+  bool exiting = false;
+  AppLifecycleListener? exitListener;
+  final tabScroll = ScrollController();
+
+  Session? active, editOrigin;
+  final cloud = SyncState();
+  J creds = {}, backup = {}, fileDraft = {};
+  bool busy = false;
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(menuShortcut);
+    if (core.desktopWindow) {
+      exitListener = AppLifecycleListener(
+        onExitRequested: () async {
+          if (!loaded) return AppExitResponse.exit;
+          return await prepareExit()
+              ? AppExitResponse.exit
+              : AppExitResponse.cancel;
+        },
+      );
+      platform.setMethodCallHandler((call) async {
+        if (call.method == 'maximized' && mounted) {
+          setState(() => maximized = call.arguments == true);
+        }
+      });
+    }
+    init();
+  }
+
+  Future<void> init() async {
+    try {
+      core.event = onEvent;
+      data = widget.seed ?? await core.open();
+      data.putIfAbsent('people', () => [blank('本地')]);
+      data.putIfAbsent('ui', () => <String, dynamic>{});
+      if (widget.seed == null) await core.request('save', {'data': data});
+      loaded = true;
+    } catch (e) {
+      failure = '$e';
+    }
+    refresh();
+  }
+
+  void refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void toast(Object msg) {
+    if (!mounted) return;
+    final s = ScaffoldMessenger.of(context);
+    s.clearSnackBars();
+    s.showSnackBar(
+      SnackBar(
+        content: Text('$msg', style: const TextStyle(color: Colors.white)),
+        backgroundColor: const Color(0xff27434a),
+        duration: const Duration(seconds: 3),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  void save({bool config = false}) {
+    if (config) {
+      p['sync']['dirty'] = true;
+      queueSync();
+    }
+    if (widget.seed == null) {
+      core.request('save', {'data': data}).catchError((Object e) {
+        toast('写入本地失败 · $e');
+      });
+    }
+    refresh();
+  }
+
+  void go(int i) {
+    active = null;
+    editOrigin = null;
+    page = i;
+    draft = null;
+    group = '';
+    folder = '';
+    query = '';
+    creds = {};
+    backup = {};
+    refresh();
+  }
+
+  void clearSessions() {
+    for (final s in sessions) {
+      s.close(core);
+    }
+    terminals.clear();
+    transfer = null;
+    active = null;
+    editOrigin = null;
+  }
+
+  @override
+  void dispose() {
+    exitListener?.dispose();
+    if (core.desktopWindow) platform.setMethodCallHandler(null);
+    FocusManager.instance.removeEarlyKeyEventHandler(menuShortcut);
+    tabScroll.dispose();
+    cloud.reset();
+    clearSessions();
+    if (widget.seed == null) core.stop();
+    super.dispose();
+  }
+
+  TextStyle style({
+    double fs = 13,
+    Color? c,
+    bool bold = false,
+    String? face,
+  }) => TextStyle(
+    fontSize: fs,
+    color: c ?? ink,
+    fontWeight: bold ? FontWeight.w600 : FontWeight.w400,
+    fontFamily: face ?? 'Inter',
+    fontFamilyFallback: [
+      if (!Platform.isWindows) 'Noto Sans SC',
+      if (Platform.isWindows) 'Microsoft YaHei UI',
+      'sans-serif',
+    ],
+    letterSpacing: 0,
+    height: 1.35,
+  );
+  Widget txt(
+    Object? v, {
+    Color? c,
+    double fs = 13,
+    bool bold = false,
+    String? face,
+    int lines = 1,
+    FontWeight? weight,
+  }) => Text(
+    '${v ?? ''}',
+    style: style(
+      c: c,
+      fs: fs,
+      bold: bold,
+      face: face,
+    ).copyWith(fontWeight: weight),
+    maxLines: lines,
+    overflow: TextOverflow.ellipsis,
+  );
+  Widget ico(IconData i, {Color? c, double size = 16}) =>
+      Icon(i, color: c ?? muted, size: size);
+  Widget btn(
+    IconData i,
+    String label,
+    VoidCallback? action, {
+    bool text = false,
+    bool primary = false,
+    bool chosen = false,
+    Color? fill,
+    Color? color,
+    double? width,
+    double? h,
+    double sz = 16,
+    double fs = 13,
+  }) {
+    final fg = primary
+        ? tone('onaccent', dark ? const Color(0xff09281e) : Colors.white)
+        : color ?? (chosen ? green : ink);
+    final w = SizedBox(
+      width: width ?? (text ? null : (compact ? 36 : 31)),
+      height: h ?? (compact ? 37 : 33),
+      child: TextButton(
+        style: TextButton.styleFrom(
+          backgroundColor: primary
+              ? green
+              : chosen
+              ? activeBg
+              : fill ?? Colors.transparent,
+          foregroundColor: fg,
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: EdgeInsets.symmetric(
+            horizontal: text
+                ? (width != null && !compact
+                      ? 14
+                      : primary && fs >= 13
+                      ? 12
+                      : 9)
+                : 0,
+          ),
+          shape: const RoundedRectangleBorder(borderRadius: radius),
+          alignment: text && width != null
+              ? Alignment.centerLeft
+              : Alignment.center,
+        ),
+        onPressed: action,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ico(i, c: action == null ? muted : fg, size: sz),
+            if (text) ...[
+              const SizedBox(width: 7),
+              Flexible(
+                child: txt(
+                  label,
+                  c: fg,
+                  fs: fs,
+                  bold: primary || chosen,
+                  weight: primary ? const FontWeight(550) : null,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    return text ? w : Tooltip(message: label, child: w);
+  }
+
+  List<(String, IconData, VoidCallback)> sessionMenu() => [
+    for (final s in terminals)
+      (s.title, L.squareTerminal, () => selectSession(s)),
+    ('主机', L.server, () => go(0)),
+    ('SFTP', L.folderOpen, () => start(null, true)),
+    if (active case final s? when !s.ftp)
+      ('关闭当前会话', L.x, () => closeSession(s)),
+  ];
+  Future<bool> confirm(
+    String title,
+    String message, {
+    String yes = '确认',
+  }) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: surface,
+          shape: const RoundedRectangleBorder(borderRadius: radius),
+          title: txt(title, fs: 16, bold: true),
+          content: SelectableText(message, style: style()),
+          actions: [
+            btn(L.x, '取消', () => Navigator.pop(ctx, false), text: true),
+            btn(
+              L.check,
+              yes,
+              () => Navigator.pop(ctx, true),
+              primary: true,
+              text: true,
+            ),
+          ],
+        ),
+      ) ??
+      false;
+  Future<bool> prepareExit() async {
+    if (exiting) return false;
+    exiting = true;
+    clearSessions();
+    cloud.reset();
+    refresh();
+    if (widget.seed == null) {
+      try {
+        await core.request('save', {'data': data});
+      } catch (e) {
+        exiting = false;
+        refresh();
+        toast('写入本地失败 · $e');
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> exitDesk() async {
+    if (!await prepareExit()) return;
+    if (Platform.isWindows && widget.seed == null) {
+      exit(0);
+    } else {
+      SystemNavigator.pop();
+    }
+  }
+
+  Widget navigation() {
+    final startIndex = page < 3 ? 0 : 3;
+    final buttons = [
+      for (int i = startIndex; i < startIndex + 3; i++)
+        if (compact)
+          Expanded(
+            child: InkWell(
+              onTap: () => go(i),
+              child: Container(
+                height: 38,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: page == i ? activeBg : null,
+                  borderRadius: radius,
+                ),
+                child: txt(
+                  navNames[i],
+                  fs: 12,
+                  c: page == i ? green : muted,
+                  bold: i == page,
+                ),
+              ),
+            ),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: btn(
+              navIcons[i],
+              navNames[i],
+              () => go(i),
+              text: true,
+              chosen: page == i,
+              color: page == i ? green : muted,
+              width: double.infinity,
+              h: 38,
+            ),
+          ),
+    ];
+    return Container(
+      width: compact
+          ? null
+          : MediaQuery.sizeOf(context).width >= 1450
+          ? 198
+          : wide
+          ? 184
+          : 146,
+      padding: EdgeInsets.symmetric(vertical: compact ? 4 : 14, horizontal: 9),
+      decoration: BoxDecoration(
+        color: rail,
+        border: compact
+            ? Border(bottom: BorderSide(color: line))
+            : Border(right: BorderSide(color: line)),
+      ),
+      child: compact ? Row(children: buttons) : Column(children: buttons),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!loaded) {
+      return Scaffold(
+        body: Column(
+          children: [
+            if (core.desktopWindow)
+              SizedBox(
+                height: 43,
+                child: windowFrame(const SizedBox(), Colors.white),
+              ),
+            Expanded(
+              child: Center(
+                child: failure == null
+                    ? const CircularProgressIndicator()
+                    : Text('无法打开加密配置\n$failure'),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final media = MediaQuery.of(context);
+    compact =
+        media.size.width < 761 ||
+        (media.size.width <= 1024 && media.size.height < 520);
+    wide = media.size.width > 1050;
+    final theme = ThemeData(
+      useMaterial3: true,
+      brightness: dark ? Brightness.dark : Brightness.light,
+      colorSchemeSeed: green,
+      scaffoldBackgroundColor: bg,
+      dividerColor: line,
+      hoverColor: hoverFill,
+      splashFactory: NoSplash.splashFactory,
+      visualDensity: VisualDensity.compact,
+      fontFamily: 'Inter',
+      fontFamilyFallback: [
+        if (!Platform.isWindows) 'Noto Sans SC',
+        if (Platform.isWindows) 'Microsoft YaHei UI',
+        'sans-serif',
+      ],
+    );
+    return Theme(
+      data: theme,
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (did, _) {
+          if (did) return;
+          if (openMenu?.isOpen == true) {
+            openMenu!.close();
+          } else if (draft != null) {
+            finishEdit();
+          } else if (active == null && page == 0) {
+            exitDesk();
+          } else {
+            go(0);
+          }
+        },
+        child: AbsorbPointer(
+          absorbing: exiting,
+          child: Scaffold(
+            backgroundColor: bg,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  bar(),
+                  Expanded(
+                    child: active != null
+                        ? workspace(active!)
+                        : compact && draft != null
+                        ? editor()
+                        : Flex(
+                            direction: compact
+                                ? Axis.vertical
+                                : Axis.horizontal,
+                            children: [
+                              navigation(),
+                              Expanded(
+                                child: page < 3 ? library() : settings(),
+                              ),
+                              if (draft != null)
+                                SizedBox(width: editorWidth, child: editor()),
+                            ],
+                          ),
+                  ),
+                  if (!compact) statusBar(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

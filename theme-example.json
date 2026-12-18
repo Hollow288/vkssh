@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "松石绿",
+  "base": "dark",
+  "ui": {
+    "green": "#6CE1C9",
+    "blue": "#92B2FF",
+    "terminal": "#101817",
+    "barbg": "#1d2928",
+    "sidebg": "#17201F",
+    "paper": "#141B1A",
+    "surface": "#202B29",
+    "line": "#30413E"
+  },
+  "ansi": {
+    "green": "#99D690",
+    "brightGreen": "#8ADCB5",
+    "brightBlue": "#96C4F9",
+    "foreground": "#E3E9E7"
+  }
+}

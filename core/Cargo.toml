@@ -1,0 +1,24 @@
+[package]
+name = "deskcore"
+version = "0.5.7"
+license = "MIT"
+edition = "2021"
+[lib]
+crate-type = ["cdylib", "rlib", "staticlib"]
+[dependencies]
+anyhow="1"
+tokio={version="1",features=["rt-multi-thread","macros","time","net","fs","io-util","sync"]}
+russh={version="0.66",default-features=false,features=["ring","cipher-aes-ctr","cipher-aes-gcm","kex-dh","kex-ecdh","key-ecdsa","key-rsa","key-encryption"]}
+russh-sftp="4"
+serde_json="1"
+tokio-socks="0.5"
+base64="0.22"
+rusqlite={version="0.38",features=["bundled"]}
+aes-gcm="0.10"
+argon2="0.5"
+pbkdf2="0.12"
+sha2="0.10"
+zeroize="1"
+[profile.release]
+strip=true
+opt-level="s"

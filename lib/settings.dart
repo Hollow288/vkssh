@@ -1,0 +1,616 @@
+part of 'main.dart';
+
+extension _Settings on _Desk {
+  Future<String?> ask(
+    String title,
+    String label, {
+    String initial = '',
+    bool secret = false,
+  }) async {
+    final v = <String, dynamic>{'value': initial};
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: surface,
+        shape: const RoundedRectangleBorder(borderRadius: radius),
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: compact ? 16 : 40,
+          vertical: 16,
+        ),
+        scrollable: true,
+        title: txt(title, fs: 16, bold: true, lines: 3),
+        content: SizedBox(
+          width: 360,
+          child: field(
+            v,
+            'value',
+            label,
+            secret: secret,
+            submit: (v) => Navigator.pop(ctx, v),
+          ),
+        ),
+        actions: [
+          btn(L.x, '取消', () => Navigator.pop(ctx), text: true),
+          btn(
+            L.check,
+            '确认',
+            () => Navigator.pop(ctx, v['value']),
+            text: true,
+            primary: true,
+          ),
+        ],
+      ),
+    );
+  }
+
+  TerminalTheme terminalTheme() => TerminalTheme(
+    cursor: ansiColor(
+      'cursor',
+      dark ? const Color(0xffaadccc) : const Color(0xff324957),
+    ),
+    selection: ansiColor(
+      'selectionBackground',
+      dark ? const Color(0xff435462) : const Color(0xffb9d1e5),
+    ),
+    foreground: ansiColor(
+      'foreground',
+      dark ? const Color(0xffd9dce1) : const Color(0xff253748),
+    ),
+    background: black,
+    black: ansiColor('black', const Color(0xff17191c)),
+    white: ansiColor('white', const Color(0xffe1e5e9)),
+    red: ansiColor(
+      'red',
+      dark ? const Color(0xffff8981) : const Color(0xffb13245),
+    ),
+    green: ansiColor(
+      'green',
+      dark ? const Color(0xff68d4a0) : const Color(0xff087659),
+    ),
+    yellow: ansiColor(
+      'yellow',
+      dark ? const Color(0xfff1c778) : const Color(0xff97620d),
+    ),
+    blue: ansiColor(
+      'blue',
+      dark ? const Color(0xff7dadff) : const Color(0xff205cbe),
+    ),
+    magenta: ansiColor(
+      'magenta',
+      dark ? const Color(0xffe399bc) : const Color(0xffa04677),
+    ),
+    cyan: ansiColor(
+      'cyan',
+      dark ? const Color(0xff71d1e4) : const Color(0xff087986),
+    ),
+    brightBlack: ansiColor(
+      'brightBlack',
+      dark ? const Color(0xff9ca7b4) : const Color(0xff5b7080),
+    ),
+    brightRed: ansiColor('brightRed', red),
+    brightGreen: ansiColor(
+      'brightGreen',
+      dark ? const Color(0xff6ddfb6) : const Color(0xff087451),
+    ),
+    brightYellow: ansiColor('brightYellow', const Color(0xfff1c778)),
+    brightBlue: ansiColor(
+      'brightBlue',
+      dark ? const Color(0xff82b3ff) : const Color(0xff2556ac),
+    ),
+    brightMagenta: ansiColor('brightMagenta', const Color(0xffe399bc)),
+    brightCyan: ansiColor('brightCyan', const Color(0xff71d1e4)),
+    brightWhite: ansiColor('brightWhite', Colors.white),
+    searchHitBackground: blue,
+    searchHitBackgroundCurrent: green,
+    searchHitForeground: black,
+  );
+  Widget head(IconData i, String title, [List<Widget> tools = const []]) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 13),
+        child: Row(
+          children: [
+            ico(i, c: green),
+            gap,
+            Expanded(child: txt(title, fs: 14, bold: true)),
+            ...tools,
+          ],
+        ),
+      );
+  Widget split(Widget a, Widget b) => LayoutBuilder(
+    builder: (_, box) => box.maxWidth < 660
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              a,
+              Divider(height: 40, color: line),
+              b,
+            ],
+          )
+        : IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: a),
+                VerticalDivider(width: box.maxWidth * .07, color: line),
+                Expanded(child: b),
+              ],
+            ),
+          ),
+  );
+  Widget col(List<Widget> children) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: children,
+  );
+  Widget settings() {
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1330),
+        child: ListView(
+          key: ValueKey(page),
+          padding: EdgeInsets.symmetric(
+            vertical: compact ? 15 : 30,
+            horizontal: compact
+                ? 15
+                : wide
+                ? 38
+                : 24,
+          ),
+          children: [
+            txt(navNames[page], fs: 18, bold: true),
+            Divider(height: 46, color: line),
+            if (page == 3)
+              appearance()
+            else if (page == 4)
+              accounts()
+            else if (p['known'].isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(28),
+                child: Center(child: txt('暂无已信任的主机', c: muted)),
+              )
+            else
+              for (final entry in (p['known'] as Map).entries)
+                ListTile(
+                  leading: ico(L.shieldCheck, c: green),
+                  title: txt(entry.key),
+                  subtitle: SelectableText(
+                    entry.value,
+                    style: style(c: muted, face: font, fs: 12),
+                  ),
+                  trailing: btn(L.trash2, '移除指纹', () async {
+                    if (await confirm('移除指纹', '下次连接必须重新核验该主机。')) {
+                      p['known'].remove(entry.key);
+                      save();
+                    }
+                  }),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget appearance() {
+    final ansi = terminalTheme();
+    return split(
+      col([
+        head(L.palette, '配色主题', [
+          btn(L.upload, '导入主题', importPalette),
+          btn(L.download, '导出主题', exportPalette),
+        ]),
+        Row(
+          children: [
+            for (final k in ['dark', 'light']) ...[
+              if (k == 'light') gap,
+              Expanded(
+                child: InkWell(
+                  onTap: () {
+                    ui['theme'] = k;
+                    save();
+                  },
+                  child: Container(
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: (ui['theme'] ?? 'dark') == k ? green : line,
+                      ),
+                      borderRadius: radius,
+                      color: surface,
+                    ),
+                    child: Column(
+                      children: [
+                        Container(
+                          height: compact ? 60 : 76,
+                          alignment: Alignment.center,
+                          color: k == 'dark'
+                              ? const Color(0xff0b0c0e)
+                              : const Color(0xffe7eef1),
+                          child: txt(
+                            '~ ❯ ls -a',
+                            face: font,
+                            c: k == 'dark'
+                                ? const Color(0xff60d9b2)
+                                : const Color(0xff205cbe),
+                          ),
+                        ),
+                        Container(
+                          color: (ui['theme'] ?? 'dark') == k
+                              ? activeBg
+                              : surface,
+                          padding: const EdgeInsets.all(11),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: txt(
+                                  k == 'dark' ? '曜石黑' : '雾白',
+                                  fs: 12,
+                                  c: (ui['theme'] ?? 'dark') == k ? green : ink,
+                                ),
+                              ),
+                              if ((ui['theme'] ?? 'dark') == k)
+                                ico(L.check, c: green),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (ui['custom'] != null) ...[
+          gap,
+          Row(
+            children: [
+              Expanded(
+                child: btn(
+                  ui['theme'] == 'custom' ? L.check : L.palette,
+                  ui['custom']['name'],
+                  () {
+                    ui['theme'] = 'custom';
+                    save();
+                  },
+                  chosen: ui['theme'] == 'custom',
+                  text: true,
+                  width: double.infinity,
+                ),
+              ),
+              btn(L.trash2, '移除主题', () async {
+                if (!await confirm('移除主题', '删除本地自定义主题？')) return;
+                if (ui['theme'] == 'custom') ui['theme'] = ui['custom']['base'];
+                ui.remove('custom');
+                save();
+              }),
+            ],
+          ),
+        ],
+        Divider(height: 42, color: line),
+        head(L.type, '终端字体'),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: select(ui, 'font', '字体系列', {
+                mono: mono,
+                'Fira Code': 'Fira Code',
+                'monospace': '系统等宽',
+              }, changed: () => save()),
+            ),
+            gap,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                txt('字号', fs: 12, c: muted),
+                gap,
+                Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: line),
+                    borderRadius: radius,
+                  ),
+                  child: Row(
+                    children: [
+                      btn(
+                        L.minus,
+                        '缩小字号',
+                        size <= 11
+                            ? null
+                            : () {
+                                ui['size'] = size - 1;
+                                save();
+                              },
+                      ),
+                      txt(' ${size.toInt()} '),
+                      btn(
+                        L.plus,
+                        '放大字号',
+                        size >= 22
+                            ? null
+                            : () {
+                                ui['size'] = size + 1;
+                                save();
+                              },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ]),
+      col([
+        SizedBox(height: compact ? 0 : 6),
+        head(L.squareTerminal, '终端预览', [
+          txt('$font · ${size.toInt()} px', fs: 12, c: muted),
+        ]),
+        Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: 18,
+            vertical: compact ? 16 : 22,
+          ),
+          decoration: BoxDecoration(
+            color: black,
+            borderRadius: radius,
+            border: Border.all(color: line),
+          ),
+          child: Text.rich(
+            TextSpan(
+              style: style(
+                fs: size,
+                face: font,
+                c: ansi.foreground,
+              ).copyWith(height: 1.55, fontWeight: const FontWeight(450)),
+              children: [
+                for (final cmd in ['pwd', 'ls -F', 'git status -sb', '']) ...[
+                  TextSpan(
+                    text: 'hollow@web',
+                    style: TextStyle(color: ansi.brightGreen),
+                  ),
+                  TextSpan(
+                    text: ':~/src',
+                    style: TextStyle(color: ansi.brightBlue),
+                  ),
+                  TextSpan(text: '\$ $cmd'),
+                  if (cmd == 'pwd')
+                    const TextSpan(text: '\n/home/hollow/src\n'),
+                  if (cmd == 'ls -F')
+                    TextSpan(
+                      text: '\nbin/   config/   README.md\n',
+                      style: TextStyle(color: ansi.brightBlue),
+                    ),
+                  if (cmd.startsWith('git'))
+                    TextSpan(
+                      text: '\n## main...origin/main\n M config/app.yml\n',
+                      style: TextStyle(color: ansi.cyan),
+                    ),
+                  if (cmd == '')
+                    TextSpan(
+                      text: '▉',
+                      style: TextStyle(color: ansi.brightGreen),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 17),
+        Row(
+          children: [
+            txt('ANSI', face: font, c: muted, fs: 12),
+            for (final color in [
+              ansi.red,
+              ansi.yellow,
+              ansi.green,
+              ansi.cyan,
+              ansi.blue,
+              ansi.magenta,
+              ansi.brightBlack,
+              ansi.foreground,
+            ])
+              Expanded(
+                child: Container(
+                  height: 16,
+                  margin: const EdgeInsets.only(left: 7),
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ]),
+    );
+  }
+
+  Future<void> changeUser(int i) async {
+    if ((hasSessions || p['sync']['dirty'] == true && cloud.online) &&
+        !await confirm('切换本地配置', '将断开当前会话并退出同步登录，继续吗？')) {
+      return;
+    }
+    clearSessions();
+    cloud.reset();
+    data['user'] = i;
+    go(4);
+    save();
+  }
+
+  Widget profileChoice() {
+    // Don't switch profiles until changeUser has completed its confirmation.
+    final model = <String, dynamic>{'profile': '${data['user'] ?? 0}'};
+    return select(model, 'profile', '', {
+      for (int i = 0; i < people.length; i++) '$i': people[i]['name'],
+    }, changed: () => changeUser(int.parse(model['profile'])));
+  }
+
+  Widget accounts() {
+    final linked = cloud.online;
+    final a = creds;
+    a.putIfAbsent('url', () => p['sync']['url'] ?? '');
+    a.putIfAbsent('account', () => p['sync']['account'] ?? '');
+    return split(
+      col([
+        head(L.cloud, '云端同步', [
+          txt(
+            cloud.state.isEmpty ? '未登录' : cloud.state,
+            c: linked ? green : muted,
+            fs: 12,
+          ),
+        ]),
+        if (!linked) ...[
+          field(a, 'url', '服务地址', hint: 'https://sync.example.com'),
+          field(a, 'account', '账户'),
+          field(a, 'token', '访问令牌', secret: true),
+          field(a, 'phrase', '加密口令', hint: '至少 12 个字符', secret: true),
+          btn(
+            L.logIn,
+            '登录并同步',
+            cloud.busy ? null : () => loginCloud(a),
+            text: true,
+            primary: true,
+            h: 39,
+          ),
+        ] else ...[
+          for (final pair in [
+            ('服务地址', cloud.url),
+            ('账户', cloud.account),
+            ('云端版本', '${p['sync']['rev'] ?? 0}'),
+            ('加密方式', 'AES-256-GCM'),
+            ('上次同步', p['sync']['at'] ?? '—'),
+          ]) ...[
+            Row(
+              children: [
+                txt(pair.$1, c: muted),
+                gap,
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: txt(pair.$2, lines: 2),
+                  ),
+                ),
+              ],
+            ),
+            Divider(height: 28, color: line),
+          ],
+          if (cloud.conflict != null)
+            pair(
+              btn(L.cloud, '保留云端', () => resolve(false), text: true),
+              btn(L.hardDrive, '保留本地', () => resolve(true), text: true),
+              ratio: 10,
+            ),
+          if (p['sync']['dirty'] == true &&
+              !cloud.busy &&
+              cloud.conflict == null)
+            btn(L.refreshCw, '重试', uploadCloud, text: true),
+          btn(L.logOut, '退出登录', () {
+            cloud.reset();
+            creds = {};
+            refresh();
+          }, text: true),
+        ],
+        if (cloud.error.isNotEmpty) ...[
+          gap,
+          txt(cloud.error, c: red, lines: 4),
+        ],
+      ]),
+      col([
+        head(L.hardDrive, '本地配置', [
+          btn(L.plus, '新建配置', () async {
+            final n = (await ask('新建配置', '配置名称'))?.trim();
+            if (n == null || n.isEmpty) return;
+            if (people.any((u) => u['name'] == n)) return toast('配置名称已存在');
+            people.add(blank(n));
+            await changeUser(people.length - 1);
+          }, text: true),
+        ]),
+        profileChoice(),
+        Wrap(
+          spacing: 18,
+          runSpacing: 8,
+          children: [
+            for (int i = 0; i < 3; i++)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ico(navIcons[i]),
+                  gap,
+                  txt(
+                    '${navNames[i]}  ${p[collections[i]].where((x) => x["dir"] != true).length}',
+                    c: muted,
+                    fs: 12,
+                  ),
+                ],
+              ),
+          ],
+        ),
+        Divider(height: 40, color: line),
+        head(L.lockKeyhole, '本地加密备份'),
+        field(backup, 'phrase', '备份口令', hint: '至少 12 个字符', secret: true),
+        Row(
+          children: [
+            Expanded(
+              child: btn(
+                L.download,
+                '导出备份',
+                busy ? null : () => backupFile(false),
+                text: true,
+                chosen: true,
+              ),
+            ),
+            gap,
+            Expanded(
+              child: btn(
+                L.upload,
+                '导入备份',
+                busy ? null : () => backupFile(true),
+                text: true,
+                chosen: true,
+              ),
+            ),
+          ],
+        ),
+      ]),
+    );
+  }
+
+  Future<void> backupFile(bool restore) async {
+    final pass = backup['phrase'] ?? '';
+    if (pass.length < 12) return toast('备份口令至少 12 个字符');
+    final owner = p;
+    busy = true;
+    refresh();
+    try {
+      if (restore) {
+        final content = await readDocument('导入加密备份', 8000000);
+        if (content == null) return;
+        final raw = await core.request('unseal', {
+          'box': jsonDecode(content),
+          'phrase': pass,
+        });
+        final restored = validate(raw);
+        if (p != owner || !await confirm('恢复备份', '将替换当前主机、代理和快捷指令，继续吗？')) {
+          return;
+        }
+        p.addAll(restored);
+        save(config: true);
+        toast('备份已恢复');
+      } else {
+        final result = await core.request('seal', {
+          'data': snapshot(),
+          'phrase': pass,
+        });
+        final name = 'vkssh-${DateTime.now().millisecondsSinceEpoch}.json';
+        await saveDocument(name, jsonEncode(result));
+      }
+      backup = {};
+    } catch (e) {
+      toast(e);
+    } finally {
+      busy = false;
+      refresh();
+    }
+  }
+}

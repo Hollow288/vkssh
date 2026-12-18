@@ -1,0 +1,15 @@
+services:
+  sync:
+    build:
+      context: .
+      dockerfile: Dockerfile.sync
+    environment:
+      DESK_USERS: ${DESK_USERS:?Set DESK_USERS to a JSON object}
+      DESK_ORIGINS: ${DESK_ORIGINS:-http://127.0.0.1:8765}
+    ports:
+      - "127.0.0.1:8788:8788"
+    volumes:
+      - desk-data:/vaults
+    restart: unless-stopped
+volumes:
+  desk-data:

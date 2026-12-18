@@ -1,0 +1,1293 @@
+import 'dart:io';
+import 'dart:async';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'dart:convert';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:xterm/xterm.dart' show TerminalView;
+import 'package:vkssh/main.dart';
+import 'package:vkssh/engine.dart';
+
+class Fixture extends Engine {
+  int sid = 0;
+  final pendingUpload = Completer<int>();
+  bool desktop = true;
+  @override
+  bool get desktopWindow => desktop;
+  @override
+  bool get supportsFolderPicker => desktop;
+  bool empty = false;
+  int tick = 0, up = 0, down = 0;
+  final writes = <String>[];
+  final events = <String>[];
+  final paths = <String>[];
+  final previews = <String>[];
+  bool ftp = false;
+  bool answered = false;
+  int replies = 0;
+  J? connectHost;
+  @override
+  void send(String op, [J args = const {}]) {
+    if (op == 'connect' || op == 'close') events.add('$op-${args['sid']}');
+    if (op == 'connect') {
+      sid = args['sid'];
+      ftp = args['kind'] == 'ftp';
+      connectHost = args['host'];
+    }
+    if (op == 'sudoAnswer') {
+      replies++;
+      answered = args['value'] == 'one-time';
+    }
+    if (op == 'write') writes.add(args['text']);
+  }
+
+  @override
+  Future<dynamic> request(String op, [J args = const {}]) async {
+    if (op == 'upload') return pendingUpload.future;
+    if (op == 'monitor') {
+      final count = tick++;
+      up += [
+        300000,
+        720000,
+        520000,
+        450000,
+        1100000,
+        420000,
+        820000,
+        910000,
+        520000,
+      ][count % 9];
+      down += [
+        980000,
+        1120000,
+        1760000,
+        2240000,
+        1200000,
+        1480000,
+        620000,
+      ][count % 7];
+      return 'cpu  ${100 + count * 100} 0 ${25 + count * 25} ${875 + count * 875} 0 0 0 0\n8388608 5354000\n104857600 34896609\n$up $down\nLinux 6.1.0-57-cloud-amd64 x86_64\n4\n${892800 + 3 * count}.5\n0.12 0.21 0.26\n 8.4 4572 nginx\n 2.8 6384 postgres\n 0.6 4802 sshd\n 0.2 22459 agent\n 0.1 0 rcu_preempt';
+    }
+    if (op == 'preview') {
+      previews.add(args['path']);
+      return base64Encode(
+        utf8.encode('# Deployment notes\n\nLast deployment successful.\n'),
+      );
+    }
+    if (op == 'list') {
+      paths.add(args['path']);
+      if (empty) return <J>[];
+      return [
+        for (final name in [
+          if (ftp) ...['.config', '.profile'],
+          'config',
+          'logs',
+          'public',
+          'README.md',
+          'deploy.sh',
+        ])
+          <String, dynamic>{
+            'name': name,
+            'folder': !name.contains('.') || name == '.config',
+            'mode': name.contains('.') && name != '.config' ? 33188 : 16877,
+            'owner': 1000,
+            'size': 1892,
+            'time': 1773123345,
+          },
+      ];
+    }
+    throw StateError(op);
+  }
+
+  void output(String s) => event!({
+    'event': 'data',
+    'sid': sid,
+    'bytes': base64Encode(utf8.encode(s)),
+  });
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('vkssh keeps legacy Windows profiles and prefers its own database', () {
+    final tmp = Directory.systemTemp.createTempSync('vkssh-profile-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final current = '${tmp.path}\\vkssh';
+    final legacy = '${tmp.path}\\SSH Desk';
+    expect(windowsProfileDirectory(tmp.path), current);
+    File('$legacy\\desk.sqlite').createSync(recursive: true);
+    expect(windowsProfileDirectory(tmp.path), legacy);
+    File('$current\\desk.sqlite').createSync(recursive: true);
+    expect(windowsProfileDirectory(tmp.path), current);
+  }, skip: !Platform.isWindows);
+  test('0.4.0 palette schema', () {
+    final old = jsonDecode(File('theme-example.json').readAsStringSync());
+    expect(parsePalette(old)['ui']['green'], '#6CE1C9');
+    old['ui']['green'] = 'url(file)';
+    expect(() => parsePalette(old), throwsFormatException);
+  });
+  setUpAll(() async {
+    final fonts = {
+      'Inter': 'assets/Inter.ttf',
+      'MaterialIcons': 'build/unit_test_assets/fonts/MaterialIcons-Regular.otf',
+      'Microsoft YaHei UI': 'C:/Windows/Fonts/msyh.ttc',
+      'JetBrains Mono': 'assets/JetBrainsMono.ttf',
+      'Fira Code': 'assets/FiraCode.ttf',
+    };
+    for (final f in fonts.entries) {
+      if (!File(f.value).existsSync()) continue;
+      await (FontLoader(f.key)..addFont(
+            Future.value(ByteData.sublistView(File(f.value).readAsBytesSync())),
+          ))
+          .load();
+    }
+    for (final name in ['Lucide', 'LucideIcons']) {
+      try {
+        await (FontLoader('packages/lucide_icons_flutter/$name')..addFont(
+              rootBundle.load(
+                'packages/lucide_icons_flutter/assets/lucide.ttf',
+              ),
+            ))
+            .load();
+      } catch (_) {}
+    }
+  });
+  testWidgets('Windows keyboard, IME and focus after quick command', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final engine = Fixture();
+    final profile = blank('本地');
+    profile['hosts'].add(<String, dynamic>{
+      'name': 'Keyboard',
+      'id': uid(),
+      'ip': '127.0.0.1',
+      'port': 22,
+      'user': 'tester',
+      'secret': 'fixture',
+      'auth': '密码',
+      'monitor': false,
+    });
+    await tester.pumpWidget(
+      DeskApp(
+        engine: engine,
+        seed: {
+          'people': [profile],
+          'ui': <String, dynamic>{},
+        },
+      ),
+    );
+    Future<void> tap(Finder f) async {
+      await tester.tap(f.first);
+      await tester.pump(const Duration(milliseconds: 380));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> key(LogicalKeyboardKey k, [String? char]) async {
+      await tester.sendKeyEvent(k, platform: 'windows', character: char);
+      await tester.pump();
+    }
+
+    await tap(find.byTooltip('SSH 连接'));
+    engine.event!({
+      'event': 'fingerprint',
+      'sid': engine.sid,
+      'endpoint': 'fixture',
+      'fp': 'fixture',
+    });
+    await tester.pumpAndSettle();
+    await tap(find.text('信任并连接'));
+    engine.event!({'event': 'ready', 'sid': engine.sid});
+    engine.output('\x1b[?2004h\x1b]133;B\x07');
+    await tester.pumpAndSettle();
+    final view = find.byType(TerminalView);
+    expect(
+      tester.widget<TerminalView>(view).focusNode!.hasPrimaryFocus,
+      isTrue,
+    );
+    await key(LogicalKeyboardKey.keyP, 'p');
+    expect(engine.writes, ['p']);
+    await key(LogicalKeyboardKey.backspace);
+    expect(engine.writes.last, anyOf('\b', '\x7f'));
+    engine.writes.clear();
+    await tap(find.text('快捷指令'));
+    await tap(find.text('当前目录'));
+    expect(engine.writes, ['pwd']);
+    await key(LogicalKeyboardKey.space, ' ');
+    await key(LogicalKeyboardKey.minus, '-');
+    await key(LogicalKeyboardKey.keyP, 'P');
+    await key(LogicalKeyboardKey.enter);
+    expect(engine.writes.join(), 'pwd -P\r');
+    await key(LogicalKeyboardKey.tab);
+    expect(engine.writes.last, '\t');
+    await key(LogicalKeyboardKey.arrowLeft);
+    expect(engine.writes.last, '\x1b[D');
+    await tester.sendKeyDownEvent(
+      LogicalKeyboardKey.controlLeft,
+      platform: 'windows',
+    );
+    await key(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(
+      LogicalKeyboardKey.controlLeft,
+      platform: 'windows',
+    );
+    expect(engine.writes.last, '\x03');
+    await tap(find.text('主机'));
+    await tap(find.byType(TextFormField));
+    engine.writes.clear();
+    await key(LogicalKeyboardKey.keyX, 'x');
+    expect(engine.writes, isEmpty);
+    await tap(find.text('Keyboard'));
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'ni',
+        composing: TextRange(start: 0, end: 2),
+      ),
+    );
+    await tester.pump();
+    await key(LogicalKeyboardKey.keyI, 'i');
+    expect(engine.writes, isEmpty);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '你',
+        selection: TextSelection.collapsed(offset: 1),
+      ),
+    );
+    await tester.pump();
+    expect(engine.writes, ['你']);
+    final ts = tester.widget<TerminalView>(view).textStyle;
+    expect(ts.fontFamily, 'JetBrains Mono');
+    expect(ts.toTextStyle().fontWeight?.value, 450);
+    expect(ts.toTextStyle(bold: true).fontWeight?.value, 650);
+    await tap(find.text('系统检查'));
+    await tap(find.text('新建文件夹'));
+    await tester.enterText(find.byType(TextFormField).last, '二级目录');
+    await tap(find.text('保存'));
+    expect(find.byType(TerminalView), findsOneWidget);
+    await tap(find.text('二级目录'));
+    await tap(find.text('新建指令'));
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(1), '测试命令');
+    await tester.enterText(fields.last, 'echo desk');
+    await tap(find.text('保存'));
+    await tap(find.byTooltip('填入终端'));
+    expect(engine.writes.last, 'echo desk');
+    await key(LogicalKeyboardKey.enter);
+    expect(engine.writes.last, '\r');
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'Snippet management confirms deletions and preserves unrelated items',
+    (tester) async {
+      tester.view.physicalSize = const Size(1024, 680);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final profile = blank('本地');
+      final items = profile['items'] as List;
+      items.add(<String, dynamic>{
+        'dir': true,
+        'id': 'deep',
+        'name': '子文件夹',
+        'parent': 'sys',
+      });
+      items.add(<String, dynamic>{
+        'cmd': 'test',
+        'id': 'cmd',
+        'name': '检查',
+        'parent': 'deep',
+      });
+      await tester.pumpWidget(
+        DeskApp(
+          engine: Fixture(),
+          seed: {
+            'people': [profile],
+            'ui': <String, dynamic>{},
+          },
+        ),
+      );
+      Future<void> tap(Finder f) async {
+        await tester.tap(f.first);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('快捷指令'));
+      await tap(find.byTooltip('编辑指令'));
+      expect(find.text('指令详情'), findsOneWidget);
+      await tap(find.byTooltip('删除文件夹'));
+      await tap(find.text('取消'));
+      expect(items.length, 6);
+      await tap(find.byTooltip('删除文件夹'));
+      await tap(find.text('删除全部'));
+      expect(items.length, 1);
+      expect(items.single['cmd'], 'pwd');
+      expect(find.text('指令详情'), findsOneWidget);
+      await tap(find.byTooltip('删除指令'));
+      await tap(find.text('删除'));
+      expect(items, isEmpty);
+      expect(find.text('指令详情'), findsNothing);
+      expect(find.text('当前文件夹为空'), findsOneWidget);
+      expect(profile['sync']['dirty'], isTrue);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets('Window gestures only on empty space and size controls', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(960, 620);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final calls = <String>[];
+    final bus =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    bus.setMockMethodCallHandler(platform, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => bus.setMockMethodCallHandler(platform, null));
+    await tester.pumpWidget(
+      DeskApp(
+        engine: Fixture(),
+        seed: {
+          'people': [blank('本地')],
+          'ui': <String, dynamic>{},
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('最小化'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('最大化窗口'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(495, 21));
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAt(const Offset(495, 21));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('菜单'));
+    await tester.pump();
+    expect(find.text('退出').hitTestable(), findsOneWidget);
+    await tester.dragFrom(const Offset(485, 21), const Offset(70, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('退出'), findsNothing);
+    expect(calls, [
+      'minimize',
+      'toggleMaximize',
+      'toggleMaximize',
+      'dragWindow',
+    ]);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'Credentials, profile cancellation, default linking and direct exit',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final engine = Fixture();
+      final profile = blank('本地');
+      profile['hosts'].add(<String, dynamic>{
+        'name': 'work',
+        'id': 'h1',
+        'ip': '192.0.2.1',
+        'port': 22,
+        'user': 'test',
+        'auth': '密码',
+        'secret': 'ssh-fixture',
+        'integrate': '',
+        'proxy': 'direct',
+      });
+      final seed = <String, dynamic>{
+        'people': [profile, blank('第二个配置')],
+        'user': 0,
+        'ui': <String, dynamic>{},
+      };
+      await tester.pumpWidget(DeskApp(engine: engine, seed: seed));
+      Future<void> tap(Finder f) async {
+        await tester.tap(f.first);
+        await tester.pump(const Duration(milliseconds: 380));
+        await tester.pumpAndSettle();
+      }
+
+      final calls = <String>[];
+      final bus =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      for (final channel in [platform, SystemChannels.platform]) {
+        bus.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          return null;
+        });
+        addTearDown(() => bus.setMockMethodCallHandler(channel, null));
+      }
+      await tap(find.text('work'));
+      bool obscured() => tester
+          .widgetList<EditableText>(find.byType(EditableText))
+          .singleWhere((e) => e.controller.text == 'ssh-fixture')
+          .obscureText;
+      expect(obscured(), isTrue);
+      await tap(find.byTooltip('显示密码'));
+      expect(obscured(), isFalse);
+      await tap(find.byTooltip('关闭详情'));
+      await tap(find.text('work'));
+      expect(obscured(), isTrue);
+      await tap(find.byKey(const ValueKey('host-more')));
+      expect(find.text('终端目录集成'), findsNothing);
+      final choice = find.byKey(const ValueKey('choice-elevate'));
+      await tester.tap(choice);
+      await tester.pump();
+      expect(find.textContaining('RHEL').hitTestable(), findsOneWidget);
+      await tester.dragFrom(const Offset(485, 21), const Offset(80, 0));
+      await tester.pumpAndSettle();
+      expect(calls, contains('dragWindow'));
+      expect(find.textContaining('RHEL'), findsNothing);
+      await tap(choice);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('RHEL'), findsNothing);
+      await tap(choice);
+      await tap(find.textContaining('Ubuntu'));
+      expect(find.text('sudo 密码'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField).last, 'one-time');
+      await tap(find.text('保存'));
+      expect(profile['hosts'][0]['sudoPassword'], 'one-time');
+      expect(profile['hosts'][0]['integrate'], 'bash');
+      profile['hosts'][0]['integrate'] = '';
+      await tap(find.byTooltip('SSH 连接'));
+      final ssh = engine.sid;
+      expect(engine.connectHost!['integrate'], 'bash');
+      expect(engine.connectHost!.containsKey('sudoPassword'), isFalse);
+      engine.event!({'event': 'sudoPrompt', 'sid': ssh});
+      engine.event!({'event': 'ready', 'sid': ssh});
+      engine.event!({'event': 'files', 'home': '/home/test', 'sid': ssh});
+      await tester.pumpAndSettle();
+      expect(engine.replies, 0);
+      await tap(find.text('test'));
+      final input = find.byKey(const ValueKey('path-input-remote'));
+      await tester.enterText(input, '/srv/data');
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      await tester.pumpAndSettle();
+      expect(engine.paths.last, '/srv/data');
+      expect(engine.writes, isEmpty);
+      await tap(find.byKey(const ValueKey('open-hosts')));
+      await tap(find.byTooltip('SFTP 连接'));
+      final ftp = engine.sid;
+      expect(engine.connectHost!.containsKey('sudoPassword'), isFalse);
+      engine.event!({'event': 'sudoPrompt', 'sid': ftp});
+      engine.event!({'event': 'sudoPrompt', 'sid': ftp});
+      await tester.pumpAndSettle();
+      expect(engine.replies, 1);
+      expect(engine.answered, isTrue);
+      expect(find.byType(AlertDialog), findsNothing);
+      engine.event!({
+        'event': 'files',
+        'home': '/root',
+        'sudo': true,
+        'sid': ftp,
+      });
+      await tester.pumpAndSettle();
+      await tap(find.byTooltip('菜单'));
+      await tap(find.text('账户与同步'));
+      await tap(find.byKey(const ValueKey('choice-profile')));
+      await tap(find.text('第二个配置'));
+      expect(seed['user'], 0);
+      await tap(find.text('取消'));
+      expect(seed['user'], 0);
+      expect(engine.events, ['connect-$ssh', 'connect-$ftp']);
+      await tap(find.byKey(const ValueKey('open-hosts')));
+      await tap(find.byKey(const ValueKey('record-h1')));
+      await tap(find.byKey(const ValueKey('host-more')));
+      expect(find.byTooltip('显示sudo 密码'), findsOneWidget);
+      await tap(choice);
+      await tap(find.text('登录用户'));
+      expect(find.byTooltip('显示sudo 密码'), findsNothing);
+      await tap(find.text('保存'));
+      expect(profile['hosts'][0].containsKey('sudoPassword'), isFalse);
+      await tap(find.byTooltip('关闭窗口'));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(calls, contains('SystemNavigator.pop'));
+      expect(engine.events, [
+        'connect-$ssh',
+        'connect-$ftp',
+        'close-$ssh',
+        'close-$ftp',
+      ]);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'One pinned transfer page, no duplicate connections, safe switching',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final dir = Directory.systemTemp.createTempSync('desk-ftp-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      File('${dir.path}/sample.txt').writeAsStringSync('demo');
+      final engine = Fixture()..staging = dir.path;
+      final profile = blank('本地');
+      for (final n in ['alpha', 'beta']) {
+        profile['hosts'].add(<String, dynamic>{
+          'name': n,
+          'id': n,
+          'ip': 'example.invalid',
+          'port': 22,
+          'user': 'test',
+          'auth': '密码',
+          'secret': 'fixture',
+        });
+      }
+      await tester.pumpWidget(
+        DeskApp(
+          engine: engine,
+          seed: {
+            'people': [profile],
+            'ui': <String, dynamic>{},
+          },
+        ),
+      );
+      Future<void> tap(Finder f) async {
+        await tester.tap(f);
+        await tester.pump(const Duration(milliseconds: 380));
+        await tester.pumpAndSettle();
+      }
+
+      final home = find.byKey(const ValueKey('open-hosts'));
+      final ftp = find.byKey(const ValueKey('open-sftp'));
+      await tap(ftp);
+      await tap(ftp);
+      await tap(find.text('alpha'));
+      final first = engine.sid;
+      void ready() => engine.event!({
+        'event': 'files',
+        'home': '/home/test',
+        'sid': engine.sid,
+      });
+      ready();
+      await tester.pumpAndSettle();
+      for (
+        var i = 0;
+        i < 20 && find.text('sample.txt').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await tap(find.byTooltip('上传 sample.txt'));
+      await tap(home);
+      await tap(find.byTooltip('SFTP 连接').last);
+      expect(engine.events, ['connect-$first']);
+      expect(find.text('上传中'), findsOneWidget);
+      engine.pendingUpload.complete(4);
+      await tester.pumpAndSettle();
+      await tap(home);
+      await tap(find.byTooltip('SFTP 连接').first);
+      expect(engine.sid, first);
+      await tap(find.text('切换主机'));
+      await tap(find.text('beta'));
+      final second = engine.sid;
+      expect(second, isNot(first));
+      expect(engine.events, [
+        'connect-$first',
+        'close-$first',
+        'connect-$second',
+      ]);
+      ready();
+      await tester.pumpAndSettle();
+      engine.event!({'event': 'closed', 'sid': first, 'reason': 'stale'});
+      await tester.pumpAndSettle();
+      expect(find.text('已完成'), findsOneWidget);
+      expect(find.text('beta'), findsOneWidget);
+      expect(find.byTooltip('关闭 beta'), findsNothing);
+      await tap(find.byTooltip('断开 SFTP'));
+      expect(engine.events.last, 'close-$second');
+      expect(find.text('远程服务器'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Overflow tabs, wheel and arrows, fixed divider, desktop shortcuts',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 680);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final engine = Fixture();
+      if (Platform.environment['DESK_SHOTS'] != null) {
+        final disabled = debugDisableShadows;
+        debugDisableShadows = false;
+        addTearDown(() => debugDisableShadows = disabled);
+      }
+      final screen = GlobalKey();
+      final profile = blank('本地');
+      for (final n in [
+        'web-01',
+        'db-sg-prod',
+        'JP Tokyo',
+        'staging',
+        'us-west',
+        'backup-01',
+        'worker-02',
+        'cache-hk',
+        'dev-01',
+        'web-02',
+      ]) {
+        profile['hosts'].add(<String, dynamic>{
+          'name': n,
+          'id': n,
+          'ip': 'example.invalid',
+          'port': 22,
+          'user': 'test',
+          'auth': '密码',
+          'secret': 'fixture',
+          'monitor': false,
+        });
+      }
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: screen,
+          child: DeskApp(
+            engine: engine,
+            seed: {
+              'people': [profile],
+              'ui': <String, dynamic>{'theme': 'light'},
+            },
+          ),
+        ),
+      );
+      Future<void> tap(Finder f) async {
+        await tester.tap(f);
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> shortcut(
+        LogicalKeyboardKey key, {
+        bool shift = false,
+      }) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(key);
+        if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      final divider = find.byKey(const ValueKey('tab-divider'));
+      final tabBar = find.byKey(const ValueKey('ssh-tabs'));
+      final origin = tester.getCenter(divider);
+      for (final h in profile['hosts']) {
+        await tap(find.byTooltip('新建会话'));
+        await tap(find.widgetWithText(MenuItemButton, h['name']));
+        engine.event!({'event': 'ready', 'sid': engine.sid});
+        await tester.pumpAndSettle();
+      }
+      engine.event!({
+        'event': 'files',
+        'home': '/home/test',
+        'sid': engine.sid,
+      });
+      engine.output(
+        'Linux web-02 6.1.0-57-cloud-amd64 x86_64\r\n\r\n\x1b[32mtest@web-02\x1b[0m:\x1b[34m~\x1b[0m\$ ls -F\r\n\x1b[34mconfig/   logs/   public/   \x1b[0mREADME.md   \x1b[32mdeploy.sh*\x1b[0m\r\n\x1b[32mtest@web-02\x1b[0m:\x1b[34m~\x1b[0m\$ ',
+      );
+      for (int i = 0; i < 20; i++) {
+        await tester.pump(const Duration(seconds: 3));
+      }
+      await tester.pump();
+      expect(find.byTooltip('向左滚动标签'), findsOneWidget);
+      expect(find.byKey(const ValueKey('monitor-rail')), findsOneWidget);
+      expect(
+        find
+            .descendant(of: tabBar, matching: find.text('web-02'))
+            .hitTestable(),
+        findsOneWidget,
+      );
+      final scrollable = find.descendant(
+        of: tabBar,
+        matching: find.byType(Scrollable),
+      );
+      final pos = tester.state<ScrollableState>(scrollable).position;
+      final end = pos.pixels;
+      expect(end, greaterThan(350));
+      if (Platform.environment['DESK_SHOTS'] != null) {
+        await tester.runAsync(() async {
+          final r =
+              screen.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary;
+          final img = await r.toImage(pixelRatio: 1);
+          final png = await img.toByteData(format: ui.ImageByteFormat.png);
+          await File(
+            'build/tabs-1100.png',
+          ).writeAsBytes(png!.buffer.asUint8List());
+          img.dispose();
+        });
+      }
+      Future<void> wheel(double dx, double dy) async {
+        tester.binding.handlePointerEvent(
+          PointerScrollEvent(
+            position: tester.getCenter(tabBar),
+            scrollDelta: Offset(dx, dy),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await wheel(0, -150);
+      expect(pos.pixels, closeTo(end - 150, .1));
+      await wheel(70, 0);
+      expect(pos.pixels, closeTo(end - 80, .1));
+      await tap(find.byTooltip('向左滚动标签'));
+      expect(pos.pixels, lessThan(end - 230));
+      await tap(find.byTooltip('向右滚动标签'));
+      expect(pos.pixels, greaterThan(end - 230));
+      final lastOffset = pos.pixels;
+      final gesture = await tester.createGesture(
+        kind: ui.PointerDeviceKind.trackpad,
+      );
+      await gesture.panZoomStart(tester.getCenter(tabBar));
+      await gesture.panZoomUpdate(
+        tester.getCenter(tabBar),
+        pan: const Offset(0, 60),
+      );
+      await gesture.panZoomEnd();
+      await tester.pumpAndSettle();
+      expect(pos.pixels, lessThan(lastOffset));
+      await wheel(0, -3000);
+      expect(pos.pixels, 0);
+      expect(find.text('web-01').hitTestable(), findsOneWidget);
+      expect(tester.getCenter(divider), origin);
+      await tap(find.text('web-01'));
+      await shortcut(LogicalKeyboardKey.digit2);
+      expect(find.text('远程服务器'), findsOneWidget);
+      await shortcut(LogicalKeyboardKey.digit1);
+      expect(find.byKey(const ValueKey('record-web-01')), findsOneWidget);
+      await shortcut(LogicalKeyboardKey.comma);
+      expect(find.text('账户与同步'), findsWidgets);
+      await shortcut(LogicalKeyboardKey.keyN, shift: true);
+      expect(find.byTooltip('关闭详情'), findsOneWidget);
+      expect(engine.writes, isEmpty);
+      await tap(find.byTooltip('关闭详情'));
+      for (final h in (profile['hosts'] as List).take(8)) {
+        await tap(find.byTooltip('关闭 ${h['name']}'));
+      }
+      expect(find.byTooltip('向右滚动标签'), findsNothing);
+      expect(tester.getCenter(divider), origin);
+      await tester.pumpWidget(const SizedBox());
+      debugDisableShadows = true;
+    },
+  );
+  for (final size in [
+    const Size(1534, 817),
+    const Size(1377, 681),
+    const Size(960, 620),
+    const Size(1264, 681),
+    const Size(1280, 720),
+    const Size(390, 844),
+    const Size(320, 568),
+    const Size(844, 390),
+    const Size(820, 680),
+  ]) {
+    testWidgets('vkssh $size', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      if (Platform.environment['DESK_SHOTS'] != null) {
+        final disabled = debugDisableShadows;
+        debugDisableShadows = false;
+        addTearDown(() => debugDisableShadows = disabled);
+      }
+      final screen = GlobalKey();
+      final temp = Directory.systemTemp.createTempSync('desk-views-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      Directory('${temp.path}/backups').createSync();
+      File('${temp.path}/.editorconfig').writeAsStringSync('root = true');
+      File('${temp.path}/notes.txt').writeAsStringSync('example');
+      final engine = Fixture()
+        ..staging = temp.path
+        ..desktop = size.width >= 760 && size.height >= 520;
+      final light =
+          size.width == 1534 ||
+          size.width == 1264 ||
+          size.width == 820 ||
+          size.width == 1377 ||
+          size.width == 960;
+      final name = light ? 'Tokyo Edge JPCR-Zero' : 'hk-web-01';
+      final profile = blank('本地');
+      for (final h in [
+        (name, '203.0.113.24', '生产环境'),
+        ('sg-db-01', '198.51.100.18', '生产环境'),
+        ('staging', '192.0.2.36', '测试环境'),
+      ]) {
+        profile['hosts'].add({
+          'name': h.$1,
+          'ip': h.$2,
+          'group': h.$3,
+          'user': 'hollow',
+          'id': uid(),
+          'port': 22,
+          'proxy': 'direct',
+          'auth': '密码',
+          'secret': 'temporary fixture',
+          'monitor': false,
+          'integrate': 'bash',
+          'elevate': h.$1 == name ? '/usr/lib/openssh/sftp-server' : '',
+        });
+      }
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: screen,
+          child: DeskApp(
+            engine: engine,
+            seed: {
+              'people': [profile, blank('个人服务器'), blank('开发环境')],
+              'ui': <String, dynamic>{'theme': light ? 'light' : 'dark'},
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> shot(String label) async {
+        expect(tester.takeException(), isNull);
+        if (Platform.environment['DESK_SHOTS'] == null) return;
+        await tester.runAsync(() async {
+          final r =
+              screen.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary;
+          final img = await r.toImage(pixelRatio: 1);
+          final png = await img.toByteData(format: ui.ImageByteFormat.png);
+          await File(
+            'build/$label-${size.width.toInt()}.png',
+          ).writeAsBytes(png!.buffer.asUint8List());
+        });
+      }
+
+      Future<void> tap(Finder f) async {
+        await tester.tap(f.first);
+        await tester.pump(const Duration(milliseconds: 380));
+        await tester.pumpAndSettle();
+      }
+
+      final firstCard = find.byKey(
+        ValueKey("record-${profile['hosts'][0]['id']}"),
+      );
+      final initialSize = tester.getSize(firstCard);
+      expect(
+        find.byTooltip('关闭窗口'),
+        engine.desktop ? findsOneWidget : findsNothing,
+      );
+      await shot('hosts');
+      await tap(find.text(name));
+      await shot('edit');
+      if (engine.desktop) {
+        expect(tester.getSize(firstCard), initialSize);
+      }
+      expect(find.text('连接 SFTP'), findsNothing);
+      expect(find.text('独立 SFTP 身份'), findsNothing);
+      final more = find.byKey(const ValueKey('host-more'));
+      await tester.ensureVisible(more);
+      await tester.pumpAndSettle();
+      await shot('more');
+      await tap(more);
+      expect(find.text('Linux 资源监控'), findsNothing);
+      expect(find.text('独立 SFTP 身份'), findsOneWidget);
+      await shot('advanced');
+      final choice = find.byKey(const ValueKey('choice-elevate'));
+      expect(tester.getSize(choice).height, engine.desktop ? 36 : 42);
+      await tap(choice);
+      expect(find.text('登录用户'), findsOneWidget);
+      await shot('choices');
+      await tap(find.text('登录用户'));
+      await tap(find.text('收起设置'));
+      expect(find.text('独立 SFTP 身份'), findsNothing);
+      await tap(find.byTooltip('关闭详情'));
+      await tap(find.byTooltip('菜单'));
+      await shot('menu');
+      await tap(find.text('设置'));
+      await shot('settings');
+      await tap(find.text('账户与同步'));
+      await shot('vault');
+      final profileTrigger = find.byKey(const ValueKey('choice-profile'));
+      await tester.ensureVisible(profileTrigger);
+      await tester.pumpAndSettle();
+      await tap(profileTrigger);
+      final menuRow = find.widgetWithText(MenuItemButton, '个人服务器');
+      expect(
+        tester.getSize(menuRow).width,
+        closeTo(tester.getSize(profileTrigger).width, 1),
+      );
+      await shot('profiles');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tap(find.text('主机'));
+      await tap(find.text('快捷指令'));
+      await shot('snippets');
+      expect(find.byTooltip('删除指令'), findsOneWidget);
+      expect(find.byTooltip('删除文件夹'), findsOneWidget);
+      await tap(find.text('系统检查'));
+      await tap(find.text('新建指令'));
+      await shot('snip');
+      await tap(find.byTooltip('关闭详情'));
+      await tap(find.text('SFTP'));
+      expect(find.text('sudo → root'), findsOneWidget);
+      for (
+        int retry = 0;
+        retry < 30 && find.text('backups').evaluate().isEmpty;
+        retry++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+        await tester.pump();
+      }
+      expect(find.text('backups'), findsOneWidget);
+      await shot('sftp');
+      if (size.width == 390 || size.width == 1377) {
+        await tap(find.byKey(const ValueKey('path-bar-local')));
+        final localPath = find.byKey(const ValueKey('path-input-local'));
+        expect(tester.widget<TextField>(localPath).controller!.text, temp.path);
+        expect(find.byType(AlertDialog), findsNothing);
+        if (size.width == 390) {
+          tester.view.viewInsets = const FakeViewPadding(bottom: 265);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<TextField>(localPath).focusNode!.hasFocus,
+            isTrue,
+          );
+        }
+        if (size.width == 1377) {
+          await tester.enterText(localPath, r'C:\Apps');
+          await tester.pump();
+          await shot('local-path');
+        }
+        await tester.enterText(localPath, 'backups');
+        await tester.testTextInput.receiveAction(TextInputAction.go);
+        tester.view.resetViewInsets();
+        for (
+          int i = 0;
+          i < 30 && find.text('notes.txt').evaluate().isNotEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('notes.txt'), findsNothing);
+        await tap(find.text('backups'));
+        expect(
+          tester.widget<TextField>(localPath).controller!.text,
+          endsWith('backups'),
+        );
+        await tester.enterText(localPath, temp.path);
+        await tap(find.byTooltip('打开路径'));
+        for (
+          int i = 0;
+          i < 30 && find.text('notes.txt').evaluate().isEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump();
+        }
+        expect(find.text('notes.txt'), findsOneWidget);
+      }
+      expect(find.text('本地暂存'), findsOneWidget);
+      if (size.height < 650) await tap(find.byTooltip('展开传输记录'));
+      expect(find.text('暂无传输记录'), findsOneWidget);
+      await tap(find.byTooltip('收起传输记录'));
+      expect(find.text('暂无传输记录'), findsNothing);
+      if (size.height >= 650) await tap(find.byTooltip('展开传输记录'));
+      await tester.enterText(find.byType(TextFormField).first, '203.0.113');
+      await tester.pumpAndSettle();
+      expect(find.text('sg-db-01'), findsNothing);
+      if (size.width <= 390) {
+        tester.view.viewInsets = const FakeViewPadding(bottom: 265);
+        await tester.pump();
+        expect(tester.testTextInput.hasAnyClients, isTrue);
+        await shot('sftp-search');
+        tester.view.resetViewInsets();
+        await tester.pump();
+      }
+      await tap(find.text(name));
+      if (size.width == 1280 || size.width == 390) {
+        engine.event!({'event': 'sudoPrompt', 'sid': engine.sid});
+        await tester.pumpAndSettle();
+        expect(find.text('sudo 密码（仅本次）'), findsOneWidget);
+        expect(
+          tester
+              .widget<EditableText>(find.byType(EditableText).last)
+              .obscureText,
+          isTrue,
+        );
+        await shot('sudo');
+        await tester.enterText(find.byType(TextFormField).last, 'one-time');
+        await tap(find.text('确认'));
+        expect(engine.answered, isTrue);
+        expect(jsonEncode(profile), isNot(contains('one-time')));
+      }
+      engine.event!({
+        'event': 'files',
+        'home': '/root',
+        'sudo': true,
+        'sid': engine.sid,
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('hollow → root (sudo)'), findsOneWidget);
+      expect(engine.paths.last, '/root');
+      await shot('connected');
+      if (size.width == 1377 || size.width == 390 || size.width == 1280) {
+        final remotePath = find.byKey(const ValueKey('path-input-remote'));
+        await tap(find.text('root'));
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(
+          tester.widget<TextField>(remotePath).controller!.selection,
+          const TextSelection(baseOffset: 0, extentOffset: 5),
+        );
+        if (size.width == 390) {
+          tester.view.viewInsets = const FakeViewPadding(bottom: 265);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<TextField>(remotePath).focusNode!.hasFocus,
+            isTrue,
+          );
+        }
+        await tester.enterText(remotePath, '/srv/www');
+        await tester.pump();
+        await shot('path');
+        await tester.testTextInput.receiveAction(TextInputAction.go);
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(engine.paths.last, '/srv/www');
+        await tap(find.text('www'));
+        await tester.enterText(remotePath, '/tmp');
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(remotePath, findsNothing);
+        expect(engine.paths.last, '/srv/www');
+        await tap(find.text('www'));
+        await tester.enterText(remotePath, '~');
+        await tap(find.byTooltip('打开路径'));
+        expect(engine.paths.last, '/root');
+      }
+      if (size.width > 1100 || size.width == 390) {
+        Future<void> doubleTap(Finder f) async {
+          await tester.tap(f.first);
+          await tester.pump(const Duration(milliseconds: 90));
+          await tester.tap(f.first);
+          await tester.pumpAndSettle();
+        }
+
+        if (size.width == 390) await tap(find.byTooltip('收起传输记录'));
+        expect(find.text('.config'), findsOneWidget);
+        expect(
+          tester.widget<Text>(find.text('.config')).style!.color,
+          isNot(tester.widget<Text>(find.text('config')).style!.color),
+        );
+        await tap(find.byTooltip('选择 .config'));
+        expect(find.textContaining('已选 1'), findsOneWidget);
+        await tap(find.text('config'));
+        expect(find.textContaining('已选 2'), findsOneWidget);
+        expect(engine.paths.last, '/root');
+        await tap(find.byTooltip('不显示隐藏文件').last);
+        expect(find.text('.config'), findsNothing);
+        expect(find.textContaining('已选 1'), findsOneWidget);
+        await tap(find.byTooltip('显示隐藏文件'));
+        await tap(find.byTooltip('全选').last);
+        expect(find.textContaining('已选 7'), findsOneWidget);
+        await tap(find.byTooltip('全选').last);
+        expect(find.textContaining('已选'), findsNothing);
+        await doubleTap(find.text('config'));
+        expect(engine.paths.last, '/root/config');
+        await tap(find.byTooltip('选择 logs'));
+        await tap(find.byTooltip('选择 .config'));
+        if (size.width > 1100) {
+          final where = tester.getCenter(find.text('root'));
+          final mouse = await tester.createGesture(
+            kind: ui.PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer(location: Offset.zero);
+          await mouse.moveTo(where);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 235));
+          expect(tester.getCenter(find.text('root')), where);
+          await shot('hover');
+          await mouse.removePointer();
+        } else {
+          await shot('selected');
+        }
+        await tap(find.text('root'));
+        expect(engine.paths.last, '/root');
+        expect(find.textContaining('已选'), findsNothing);
+        final file = find.text('README.md');
+        if (size.width == 390) {
+          await tester.drag(find.text('logs'), const Offset(0, -130));
+          await tester.pumpAndSettle();
+        }
+        await tester.ensureVisible(file);
+        await tester.pumpAndSettle();
+        await tap(file);
+        expect(engine.previews, isEmpty);
+        await doubleTap(file);
+        expect(engine.previews, ['/root/README.md']);
+        expect(find.textContaining('Deployment notes'), findsOneWidget);
+        await shot('preview');
+        await tap(find.byTooltip('关闭预览'));
+      }
+      if (size.width > 1100) {
+        await tap(find.text('切换主机'));
+        await tap(find.byTooltip('取消切换'));
+        expect(find.byTooltip('关闭 $name'), findsNothing);
+        final id = engine.sid;
+        await tap(find.byKey(const ValueKey('open-hosts')));
+        await tap(find.byKey(const ValueKey('open-sftp')));
+        expect(engine.sid, id);
+        expect(engine.events, ['connect-$id']);
+        expect(find.text('hollow → root (sudo)'), findsOneWidget);
+        await tap(find.byTooltip('断开 SFTP'));
+        expect(engine.events, ['connect-$id', 'close-$id']);
+        expect(find.text('远程服务器'), findsOneWidget);
+      }
+      if (find.text('主机').evaluate().isEmpty) {
+        await tap(find.byTooltip('菜单'));
+      }
+      await tap(find.text('主机'));
+      await tap(find.byTooltip('SSH 连接'));
+      engine.event!({'event': 'ready', 'sid': engine.sid});
+      engine.event!({
+        'event': 'files',
+        'home': '/home/hollow',
+        'sid': engine.sid,
+      });
+      await tester.pump();
+      if (light) {
+        engine.empty = true;
+        engine.output(
+          '\x1b]777;desk;${base64Encode(utf8.encode("/home/demo"))}\x07demo@jpcr-zero:~\$ \x1b]133;B\x07',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        await shot('reference');
+        expect(find.text('空目录'), findsOneWidget);
+        engine.empty = false;
+        engine.output('\x1b[2J\x1b[H');
+      }
+      const prompt = '\x1b[32mhollow@hk-web-01\x1b[0m:\x1b[34m~/src\x1b[0m\$ ';
+      engine.output(
+        'Linux hk-web-01 6.8.0 x86_64\r\n\r\n${prompt}ls -F\r\n\x1b[34mconfig/   logs/   public/   \x1b[0mREADME.md   \x1b[32mdeploy.sh*\x1b[0m\r\n${prompt}pwd\r\n/home/hollow/src\r\n',
+      );
+      engine.output(
+        '\x1b]777;desk;${base64Encode(utf8.encode("/home/hollow/src"))}\x07$prompt\x1b]133;B\x07',
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(engine.paths.last, '/home/hollow/src');
+      for (int tick = 0; tick < 21; tick++) {
+        await tester.pump(const Duration(seconds: 3));
+      }
+      await tester.pump();
+      await shot('terminal');
+      if (size.width == 320 || size.width == 390) {
+        await tap(find.text('src'));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 265);
+        await tester.pumpAndSettle();
+        final remotePath = find.byKey(const ValueKey('path-input-remote'));
+        expect(
+          tester.widget<TextField>(remotePath).focusNode!.hasFocus,
+          isTrue,
+        );
+        await tester.enterText(remotePath, '/etc');
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(engine.paths.last, '/home/hollow/src');
+      }
+      if (engine.desktop) {
+        final rail = find.byKey(const ValueKey('monitor-rail'));
+        expect(
+          find.descendant(of: rail, matching: find.byType(Scrollable)),
+          findsNothing,
+        );
+        final last = find.text('rcu_preempt');
+        expect(
+          tester.getBottomLeft(last).dy,
+          lessThan(tester.getBottomLeft(rail).dy),
+        );
+        final before = tester.getTopLeft(last);
+        await tester.drag(rail, const Offset(0, -95));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(last), before);
+      }
+      if (size.height > 400) {
+        await tap(
+          size.width < 370 ? find.byTooltip('快捷指令') : find.text('快捷指令'),
+        );
+        expect(find.text('系统检查'), findsOneWidget);
+        expect(find.text('2 项'), findsOneWidget);
+        expect(find.text('df -h'), findsNothing);
+        await shot('commands');
+        await tap(find.text('系统检查'));
+        expect(find.text('df -h'), findsOneWidget);
+        await tap(find.byTooltip('上一级'));
+        await tap(size.width < 370 ? find.byTooltip('文件') : find.text('文件'));
+      }
+      if (size.width > 1100) {
+        expect(find.text('平均负载'), findsOneWidget);
+        expect(find.text('所有者'), findsOneWidget);
+        expect(find.text('drwxr-xr-x'), findsWidgets);
+        await tap(find.byTooltip('搜索文件'));
+        await tester.enterText(
+          find.byType(TextFormField).first,
+          'not-in-folder',
+        );
+        await tester.pump();
+        expect(find.text('未找到匹配的文件'), findsOneWidget);
+        await tap(find.byTooltip('关闭搜索'));
+        await tap(find.byTooltip('按大小排序'));
+        await tap(find.byTooltip('最大化面板'));
+        await tap(find.byTooltip('还原面板'));
+        await tap(find.byTooltip('专注模式'));
+        expect(find.text('平均负载'), findsNothing);
+        await tap(find.byTooltip('退出专注模式'));
+        await tap(find.byTooltip('按内存排序'));
+      }
+      if (size.width <= 390) {
+        tester.view.viewInsets = const FakeViewPadding(bottom: 265);
+        await tester.pump();
+        await shot('keyboard');
+        tester.view.resetViewInsets();
+        await tester.pump();
+      }
+      if (size.height > 400) {
+        await tester.tap(find.text('config'));
+        await tester.pump();
+        expect(
+          engine.writes.join(),
+          contains("cd -- '/home/hollow/src/config'"),
+        );
+        engine.writes.clear();
+        await tester.tap(find.text('logs'));
+        await tester.pump();
+        expect(
+          engine.writes,
+          isEmpty,
+          reason: 'Never inject into a busy prompt',
+        );
+      }
+      await tester.pumpWidget(const SizedBox());
+      debugDisableShadows = true;
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+  }
+}
