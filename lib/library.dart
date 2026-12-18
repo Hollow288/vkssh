@@ -1031,15 +1031,17 @@ extension _Library on _Desk {
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(
             children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: activeBg,
-                  borderRadius: radius,
-                ),
-                child: ico(navIcons[page], c: green, size: 19),
-              ),
+              page == 0
+                  ? hostBadge(x)
+                  : Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: activeBg,
+                        borderRadius: radius,
+                      ),
+                      child: ico(navIcons[page], c: green, size: 19),
+                    ),
               gap,
               Expanded(
                 child: Column(

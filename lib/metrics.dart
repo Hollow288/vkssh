@@ -380,10 +380,11 @@ extension _Monitoring on _Desk {
             painter: _Traffic([...m.samples], blue, green, line),
             child: const SizedBox.expand(),
           );
+          final osText = m.os.isNotEmpty ? m.os : s.osLabel;
           final children = <Widget>[
             Row(
               children: [
-                ico(L.hardDrive, c: green, size: 25),
+                hostGlyph(s.host, size: 25, fallbackIcon: L.hardDrive),
                 space(10),
                 Expanded(
                   child: Column(
@@ -395,9 +396,9 @@ extension _Monitoring on _Desk {
                       ),
                       space(3),
                       Tooltip(
-                        message: m.os,
+                        message: osText,
                         child: txt(
-                          m.os.isEmpty ? '—' : m.os,
+                          osText.isEmpty ? '—' : osText,
                           fs: 11.5,
                           c: muted,
                         ),

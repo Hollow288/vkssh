@@ -31,6 +31,14 @@ const server=new Server({hostKeys:[privateKey]},c=>{
    if(meta.command.startsWith('command -v bash ')){
      const probe=a();probe.on('error',()=>{});probe.exit(scenario==='plain'?1:0);probe.end();return;
    }
+   if(meta.command.startsWith('/bin/sh -c "uname -s;')){
+     const probe=a();probe.on('error',()=>{});
+     if(scenario==='plain'){probe.exit(1);probe.end();return;}
+     probe.write('Linux\nID=ubuntu\nPRETTY_NAME="Ubuntu 24.04 LTS"\n');probe.exit(0);probe.end();return;
+   }
+   if(meta.command==='cmd /c ver'){
+     const probe=a();probe.on('error',()=>{});probe.exit(1);probe.end();return;
+   }
    if(meta.command.startsWith("bash -c '") && meta.command.includes("__desk_pwd"))return shell(a);
    if(scenario!=='tester')return require('./sftp_fixture.cjs')(c,a(),meta.command,scenario);
    assert(meta.command.includes('/proc/loadavg'));

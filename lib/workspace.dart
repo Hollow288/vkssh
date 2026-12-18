@@ -66,7 +66,8 @@ class Session {
       status = '正在连接',
       notice = '',
       pendingPath = '',
-      input = '';
+      input = '',
+      osLabel = '';
   List<String> history = [];
   List<J> remote = [], disk = [];
   Timer? timer;
@@ -321,6 +322,24 @@ extension _Workspace on _Desk {
       case 'data':
         s.decoder.add(base64Decode(m['bytes']));
         return;
+      case 'os':
+        final detected = normalizeOsId(m['os']);
+        final label = m['label'] is String ? (m['label'] as String).trim() : '';
+        if (label.isNotEmpty) s.osLabel = label;
+        if (detected != null) {
+          final id = s.host['id'];
+          final record = id is String ? find('hosts', id) : null;
+          final changed = record != null && record['os'] != detected;
+          s.host['os'] = detected;
+          if (changed) {
+            record['os'] = detected;
+            if (draft != null && draft!['id'] == id) {
+              draft!['os'] = detected;
+            }
+            save(config: true);
+            return;
+          }
+        }
       case 'ready':
         if (m['linked'] == false) s.link = 0;
         s.ready = true;

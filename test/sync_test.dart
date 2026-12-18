@@ -98,6 +98,7 @@ void main() {
         'sudoPassword': uid(),
         'elevate': '/usr/lib/openssh/sftp-server',
         'proxy': 'direct',
+        'os': 'ubuntu',
       });
       await login(first, 1);
       await tap(find.text('主机'));
@@ -111,6 +112,7 @@ void main() {
       final second = blank('second');
       await login(second, 2);
       expect(second['hosts'].first['name'], 'renamed');
+      expect(second['hosts'].first['os'], 'ubuntu');
       expect(second['hosts'].first['secret'], first['hosts'].first['secret']);
       expect(
         second['hosts'].first['sudoPassword'],

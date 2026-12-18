@@ -53,6 +53,7 @@ extension _Cloud on _Desk {
         'passphrase',
         'group',
         'proxy',
+        'os',
       ]) {
         if (x[k] != null && x[k] is! String) throw '连接字段无效';
       }

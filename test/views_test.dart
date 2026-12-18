@@ -128,6 +128,25 @@ void main() {
     old['ui']['green'] = 'url(file)';
     expect(() => parsePalette(old), throwsFormatException);
   });
+  test('OS vector icons parse cleanly and aliases normalize', () {
+    expect(normalizeOsId('Ubuntu'), 'ubuntu');
+    expect(normalizeOsId('archlinux'), 'arch');
+    expect(normalizeOsId('Darwin'), 'macos');
+    expect(normalizeOsId('unknown-os'), isNull);
+    expect(normalizeOsId(123), isNull);
+    for (final spec in osSpecs.values) {
+      final bounds = parseSvgPathData(spec.path).getBounds();
+      // Skia Path.getBounds() returns the control-point hull, which can extend
+      // a few units past the 24x24 viewBox on rotated conic/cubic arcs.
+      expect(bounds.isEmpty, isFalse, reason: spec.id);
+      expect(bounds.width, greaterThan(10), reason: spec.id);
+      expect(bounds.height, greaterThan(10), reason: spec.id);
+      expect(bounds.left, greaterThanOrEqualTo(-5), reason: spec.id);
+      expect(bounds.top, greaterThanOrEqualTo(-5), reason: spec.id);
+      expect(bounds.right, lessThanOrEqualTo(29), reason: spec.id);
+      expect(bounds.bottom, lessThanOrEqualTo(29), reason: spec.id);
+    }
+  });
   setUpAll(() async {
     final fonts = {
       'Inter': 'assets/Inter.ttf',
@@ -154,6 +173,80 @@ void main() {
       } catch (_) {}
     }
   });
+  testWidgets(
+    'Auto-detected OS updates host icon and marks sync dirty only on change',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final engine = Fixture();
+      final profile = blank('本地');
+      profile['hosts'].add(<String, dynamic>{
+        'name': 'node-1',
+        'id': 'h1',
+        'ip': '192.0.2.10',
+        'port': 22,
+        'user': 'root',
+        'auth': '密码',
+        'secret': 'fixture',
+        'proxy': 'direct',
+      });
+      await tester.pumpWidget(
+        DeskApp(
+          engine: engine,
+          seed: {
+            'people': [profile],
+            'ui': <String, dynamic>{},
+          },
+        ),
+      );
+      Future<void> tap(Finder f) async {
+        await tester.tap(f.first);
+        await tester.pump(const Duration(milliseconds: 380));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('host-icon-h1-server')), findsOneWidget);
+      await tap(find.byTooltip('SSH 连接'));
+      engine.event!({'event': 'ready', 'sid': engine.sid});
+      engine.event!({
+        'event': 'os',
+        'sid': engine.sid,
+        'os': 'ubuntu',
+        'label': 'Ubuntu 24.04 LTS',
+      });
+      await tester.pumpAndSettle();
+      expect(profile['hosts'][0]['os'], 'ubuntu');
+      expect(profile['sync']['dirty'], isTrue);
+      await tap(find.byKey(const ValueKey('open-hosts')));
+      expect(find.byKey(const ValueKey('host-icon-h1-ubuntu')), findsOneWidget);
+      profile['sync']['dirty'] = false;
+      engine.event!({
+        'event': 'os',
+        'sid': engine.sid,
+        'os': 'ubuntu',
+        'label': 'Ubuntu 24.04 LTS',
+      });
+      await tester.pumpAndSettle();
+      expect(profile['sync']['dirty'], isFalse);
+      await tap(find.byKey(const ValueKey('record-h1')));
+      engine.event!({
+        'event': 'os',
+        'sid': engine.sid,
+        'os': 'debian',
+        'label': 'Debian GNU/Linux 12',
+      });
+      await tester.pumpAndSettle();
+      expect(profile['hosts'][0]['os'], 'debian');
+      expect(profile['sync']['dirty'], isTrue);
+      await tap(find.text('保存'));
+      expect(profile['hosts'][0]['os'], 'debian');
+      expect(find.byKey(const ValueKey('host-icon-h1-debian')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
   testWidgets('Windows keyboard, IME and focus after quick command', (
     tester,
   ) async {

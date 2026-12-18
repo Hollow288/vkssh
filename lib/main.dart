@@ -27,6 +27,7 @@ part 'path_bar.dart';
 part 'settings.dart';
 part 'sync.dart';
 part 'palette.dart';
+part 'os_icons.dart';
 
 typedef L = LucideIcons;
 const mono = 'JetBrains Mono';

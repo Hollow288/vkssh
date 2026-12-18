@@ -424,7 +424,7 @@ extension _Transfer on _Desk {
                     decoration: BoxDecoration(border: ruleBelow),
                     child: Row(
                       children: [
-                        ico(L.server, size: 19, c: ink),
+                        hostGlyph(h, size: 19, fallbackColor: ink),
                         space(12),
                         Expanded(
                           child: Column(

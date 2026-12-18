@@ -253,6 +253,215 @@ async fn monitor(conn: &Handle, memory: bool) -> Result<Value> {
     }
     Ok(json!(String::from_utf8_lossy(&out)))
 }
+const OS_PROBE: &str = r#"/bin/sh -c "uname -s; if test -r /etc/os-release; then cat /etc/os-release; elif test -r /usr/lib/os-release; then cat /usr/lib/os-release; elif test -r /etc/redhat-release; then cat /etc/redhat-release; fi; if test -f /etc/synoinfo.conf; then echo VKSSH_HINT=synology; fi; if test -d /etc/pve; then echo VKSSH_HINT=proxmox; fi; if test -f /etc/rpi-issue; then echo VKSSH_HINT=raspbian; fi; if test -f /etc/alpine-release; then echo VKSSH_FALLBACK=alpine; fi; if test -f /etc/openwrt_release; then echo VKSSH_FALLBACK=openwrt; fi; if test -x /usr/bin/sw_vers; then printf VKSSH_MAC=; /usr/bin/sw_vers -productVersion; fi; true" || ver"#;
+
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"'))
+            || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn canonical_os(token: &str) -> Option<&'static str> {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "ubuntu" => Some("ubuntu"),
+        "debian" => Some("debian"),
+        "centos" => Some("centos"),
+        "rhel" | "redhat" | "redhatenterpriselinux" => Some("rhel"),
+        "rocky" | "rockylinux" => Some("rocky"),
+        "almalinux" | "alma" => Some("almalinux"),
+        "fedora" => Some("fedora"),
+        "alpine" | "alpinelinux" => Some("alpine"),
+        "arch" | "archlinux" | "archarm" => Some("arch"),
+        "manjaro" | "manjaro-arm" => Some("manjaro"),
+        "opensuse" | "opensuse-leap" | "opensuse-tumbleweed" | "opensuse-microos" | "sles"
+        | "sled" | "suse" => Some("opensuse"),
+        "kali" | "kalilinux" => Some("kali"),
+        "nixos" => Some("nixos"),
+        "gentoo" => Some("gentoo"),
+        "deepin" | "uos" => Some("deepin"),
+        "raspbian" | "raspberrypi" => Some("raspbian"),
+        "openwrt" | "immortalwrt" | "lede" => Some("openwrt"),
+        "proxmox" | "pve" => Some("proxmox"),
+        "synology" | "dsm" => Some("synology"),
+        "freebsd" => Some("freebsd"),
+        "openbsd" => Some("openbsd"),
+        "macos" | "darwin" | "osx" => Some("macos"),
+        "windows" => Some("windows"),
+        "linux" => Some("linux"),
+        _ => None,
+    }
+}
+
+fn parse_os(raw: &str) -> Option<(&'static str, String)> {
+    let mut uname = String::new();
+    let mut id = String::new();
+    let mut id_like = String::new();
+    let mut pretty = String::new();
+    let mut name = String::new();
+    let mut hint = String::new();
+    let mut fallback = String::new();
+    let mut mac_ver = String::new();
+    let mut redhat_release = String::new();
+    let mut windows_line = String::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("microsoft windows") {
+            windows_line = trimmed.to_owned();
+            continue;
+        }
+        if uname.is_empty() && !trimmed.contains('=') {
+            uname = trimmed.to_owned();
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let val = unquote(v);
+            match k.trim() {
+                "ID" if id.is_empty() => id = val.to_owned(),
+                "ID_LIKE" if id_like.is_empty() => id_like = val.to_owned(),
+                "PRETTY_NAME" if pretty.is_empty() => pretty = val.to_owned(),
+                "NAME" if name.is_empty() => name = val.to_owned(),
+                "VKSSH_HINT" if hint.is_empty() => hint = val.to_owned(),
+                "VKSSH_FALLBACK" if fallback.is_empty() => fallback = val.to_owned(),
+                "VKSSH_MAC" if mac_ver.is_empty() => mac_ver = val.to_owned(),
+                _ => {}
+            }
+        } else if redhat_release.is_empty() && lower.contains("release") {
+            redhat_release = trimmed.to_owned();
+        }
+    }
+
+    let uname_lower = uname.to_ascii_lowercase();
+    if !windows_line.is_empty()
+        || uname_lower.starts_with("mingw")
+        || uname_lower.starts_with("msys")
+        || uname_lower.starts_with("cygwin")
+        || uname_lower.starts_with("windows")
+    {
+        return Some(("windows", "Windows".to_owned()));
+    }
+    if uname_lower == "darwin" {
+        let label = if mac_ver.is_empty() {
+            "macOS".to_owned()
+        } else {
+            format!("macOS {mac_ver}")
+        };
+        return Some(("macos", label));
+    }
+    if uname_lower == "freebsd" {
+        return Some(("freebsd", "FreeBSD".to_owned()));
+    }
+    if uname_lower == "openbsd" {
+        return Some(("openbsd", "OpenBSD".to_owned()));
+    }
+
+    let label = |default: &str| {
+        if !pretty.is_empty() {
+            pretty.clone()
+        } else if !name.is_empty() {
+            name.clone()
+        } else if !redhat_release.is_empty() {
+            redhat_release.clone()
+        } else {
+            default.to_owned()
+        }
+    };
+
+    if let Some(os) = canonical_os(&hint) {
+        let display = match os {
+            "synology" => "Synology DSM".to_owned(),
+            "proxmox" => "Proxmox VE".to_owned(),
+            "raspbian" => label("Raspberry Pi OS"),
+            _ => label(os),
+        };
+        return Some((os, display));
+    }
+    if let Some(os) = canonical_os(&id) {
+        return Some((os, label(os)));
+    }
+    for token in id_like.split_whitespace() {
+        if let Some(os) = canonical_os(token) {
+            return Some((os, label(os)));
+        }
+    }
+    if let Some(os) = canonical_os(&fallback) {
+        let default = match os {
+            "alpine" => "Alpine Linux",
+            "openwrt" => "OpenWrt",
+            _ => os,
+        };
+        return Some((os, label(default)));
+    }
+    if !redhat_release.is_empty() {
+        let rl = redhat_release.to_ascii_lowercase();
+        let os = if rl.contains("centos") {
+            Some("centos")
+        } else if rl.contains("rocky") {
+            Some("rocky")
+        } else if rl.contains("alma") {
+            Some("almalinux")
+        } else if rl.contains("fedora") {
+            Some("fedora")
+        } else if rl.contains("red hat") {
+            Some("rhel")
+        } else {
+            None
+        };
+        if let Some(os) = os {
+            return Some((os, redhat_release.clone()));
+        }
+    }
+    if uname_lower == "linux" {
+        return Some(("linux", label("Linux")));
+    }
+    None
+}
+
+async fn exec_stdout(conn: &Handle, command: &str) -> Option<String> {
+    let mut c = conn.channel_open_session().await.ok()?;
+    c.exec(true, command).await.ok()?;
+    let mut out = Vec::new();
+    while let Some(msg) = c.wait().await {
+        match msg {
+            ChannelMsg::Data { data } => {
+                let room = 8192usize.saturating_sub(out.len());
+                if room > 0 {
+                    out.extend_from_slice(&data[..data.len().min(room)]);
+                }
+            }
+            ChannelMsg::Failure => return None,
+            ChannelMsg::Eof | ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+async fn detect_os(conn: &Handle) -> Option<(&'static str, String)> {
+    let probe = async {
+        let raw = exec_stdout(conn, OS_PROBE).await?;
+        if let Some(found) = parse_os(&raw) {
+            return Some(found);
+        }
+        if raw.trim().is_empty() {
+            let win = exec_stdout(conn, "cmd /c ver").await?;
+            return parse_os(&win);
+        }
+        None
+    };
+    timeout(Duration::from_secs(4), probe).await.ok().flatten()
+}
+
 // Only use a Bash-specific startup command if the remote account supports it.
 // Some SSH servers accept a shell but reject all exec requests.
 async fn supports_directory_link(conn: &Handle) -> bool {
@@ -338,6 +547,12 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
             }
         });
     }
+    let co = conn.clone();
+    tasks.spawn(async move {
+        if let Some((os, label)) = detect_os(&co).await {
+            emit(json!({"sid":sid,"event":"os","os":os,"label":label}));
+        }
+    });
     loop {
         tokio::select! {
          Some(s)=files_rx.recv(),if files.is_none()=>{files=Some(s)},
@@ -367,4 +582,60 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_common_operating_systems() {
+        assert_eq!(
+            parse_os("Linux\nNAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n"),
+            Some(("ubuntu", "Ubuntu 24.04.1 LTS".into()))
+        );
+        assert_eq!(
+            parse_os("Linux\nID=debian\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nVKSSH_HINT=proxmox\n"),
+            Some(("proxmox", "Proxmox VE".into()))
+        );
+        assert_eq!(
+            parse_os("Linux\nID=debian\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nVKSSH_HINT=raspbian\n"),
+            Some(("raspbian", "Debian GNU/Linux 12 (bookworm)".into()))
+        );
+        assert_eq!(
+            parse_os("Linux\nVKSSH_HINT=synology\n"),
+            Some(("synology", "Synology DSM".into()))
+        );
+        assert_eq!(
+            parse_os("Linux\nID=linuxmint\nID_LIKE=\"ubuntu debian\"\nPRETTY_NAME=\"Linux Mint 22\"\n"),
+            Some(("ubuntu", "Linux Mint 22".into()))
+        );
+        assert_eq!(
+            parse_os("Linux\nID=\"opensuse-tumbleweed\"\nPRETTY_NAME=\"openSUSE Tumbleweed\"\n"),
+            Some(("opensuse", "openSUSE Tumbleweed".into()))
+        );
+        assert_eq!(
+            parse_os("Linux\nCentOS release 6.10 (Final)\n"),
+            Some(("centos", "CentOS release 6.10 (Final)".into()))
+        );
+        assert_eq!(
+            parse_os("Linux\nVKSSH_FALLBACK=alpine\n"),
+            Some(("alpine", "Alpine Linux".into()))
+        );
+        assert_eq!(
+            parse_os("Darwin\nVKSSH_MAC=15.2\n"),
+            Some(("macos", "macOS 15.2".into()))
+        );
+        assert_eq!(parse_os("FreeBSD\n"), Some(("freebsd", "FreeBSD".into())));
+        assert_eq!(
+            parse_os("\r\nMicrosoft Windows [Version 10.0.26100.10251]\r\n"),
+            Some(("windows", "Windows".into()))
+        );
+        assert_eq!(
+            parse_os("MINGW64_NT-10.0-26100\n"),
+            Some(("windows", "Windows".into()))
+        );
+        assert_eq!(parse_os("Linux\n"), Some(("linux", "Linux".into())));
+        assert_eq!(parse_os("Unknown command\n"), None);
+    }
 }

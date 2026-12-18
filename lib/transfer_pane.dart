@@ -304,7 +304,9 @@ extension _TransferPane on _Desk {
         final pane = Column(
           children: [
             band(compact ? 37 : 44, rail, [
-              ico(disk ? L.monitor : L.server, size: 18),
+              disk
+                  ? ico(L.monitor, size: 18)
+                  : hostGlyph(s.host, size: 18, fallbackColor: muted),
               space(9),
               Expanded(child: txt(title, weight: const FontWeight(560))),
               if (disk) ...[
