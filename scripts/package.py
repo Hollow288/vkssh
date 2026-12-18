@@ -30,7 +30,7 @@ def add(z, path, target):
     z.write(path,target)
 
 with zipfile.ZipFile(out/(source+'.zip'),'w',zipfile.ZIP_DEFLATED,compresslevel=5) as z:
-    files=set(map(Path,docs+['README.md','.gitattributes','.gitignore','.metadata','analysis_options.yaml','pubspec.yaml','pubspec.lock','core/Cargo.toml','core/Cargo.lock','tests/loopback.cjs','tests/sftp_fixture.cjs','tests/verify.py','tests/sync_server.cjs','tests/package.json','sync/sync.cjs','sync/Dockerfile.sync','sync/compose.yaml','sync/.dockerignore']))
+    files=set(map(Path,docs+['README.md','.gitattributes','.gitignore','.metadata','analysis_options.yaml','pubspec.yaml','pubspec.lock','core/Cargo.toml','core/Cargo.lock','tests/loopback.cjs','tests/sftp_fixture.cjs','tests/verify.py','tests/sync_server.cjs','tests/package.json']))
     for folder in ('windows','android','macos','ios','linux','lib','assets','core/src','test'):
         for p in Path(folder).rglob('*'):
             if not p.is_file() or p.is_symlink():continue

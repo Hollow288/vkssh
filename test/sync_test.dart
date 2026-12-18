@@ -9,6 +9,9 @@ class LocalNetwork extends HttpOverrides {}
 
 void main() {
   final path = Platform.environment['DESK_TEST_DLL'];
+  final serviceDir = Platform.environment['VKSSH_SERVICE_DIR'];
+  final entry = File('${serviceDir ?? '../vkssh-service'}/sync.cjs').absolute;
+  final missingService = serviceDir == null && !entry.existsSync();
   testWidgets('Native sync, auto push and second profile pull', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
@@ -21,6 +24,7 @@ void main() {
       service = await Process.start('node', [
         'tests/sync_server.cjs',
         '${dir.path}/cloud',
+        entry.path,
       ]);
       server = jsonDecode(
         await service.stdout
@@ -135,5 +139,5 @@ void main() {
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     }
-  }, skip: path == null || !Platform.isWindows);
+  }, skip: path == null || !Platform.isWindows || missingService);
 }

@@ -1,8 +1,0 @@
-FROM node:24-alpine
-WORKDIR /service
-COPY sync.cjs .
-RUN mkdir /vaults && chown node:node /vaults
-USER node
-ENV SYNC_BIND=0.0.0.0 SYNC_DIR=/vaults
-EXPOSE 8788
-CMD ["node","sync.cjs"]
