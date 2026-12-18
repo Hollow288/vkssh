@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:async';
-import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/gestures.dart'
+    show PointerScrollEvent, kSecondaryButton;
 import 'dart:convert';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -245,6 +246,81 @@ void main() {
       expect(profile['hosts'][0]['os'], 'debian');
       expect(find.byKey(const ValueKey('host-icon-h1-debian')), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'Terminal uses translucent selection/cursor and supports right-click paste',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final bus =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var clip = 'echo hi\r\nwhoami';
+      bus.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          return <String, dynamic>{'text': clip};
+        }
+        return null;
+      });
+      addTearDown(
+        () => bus.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      for (final mode in ['dark', 'light']) {
+        final engine = Fixture();
+        final profile = blank('本地');
+        profile['hosts'].add(<String, dynamic>{
+          'name': 'term-$mode',
+          'id': 't-$mode',
+          'ip': '192.0.2.20',
+          'port': 22,
+          'user': 'root',
+          'auth': '密码',
+          'secret': 'fixture',
+          'proxy': 'direct',
+        });
+        await tester.pumpWidget(
+          DeskApp(
+            key: UniqueKey(),
+            engine: engine,
+            seed: {
+              'people': [profile],
+              'ui': <String, dynamic>{'theme': mode},
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('SSH 连接').first);
+        await tester.pump(const Duration(milliseconds: 380));
+        await tester.pumpAndSettle();
+        engine.event!({'event': 'ready', 'sid': engine.sid});
+        engine.output('root@host:~# ');
+        await tester.pumpAndSettle();
+        final view = find.byType(TerminalView);
+        final tv = tester.widget<TerminalView>(view);
+        expect(tv.theme.selection.a, lessThan(0.6));
+        expect(tv.theme.selection.a, greaterThan(0.15));
+        expect(tv.theme.cursor.a, lessThan(0.7));
+        expect(tv.theme.cursor.a, greaterThan(0.25));
+        if (mode == 'dark') {
+          tv.controller!.setSelection(
+            tv.terminal.buffer.createAnchor(0, 0),
+            tv.terminal.buffer.createAnchor(4, 0),
+          );
+          expect(tv.controller!.selection, isNotNull);
+          await tester.tap(view, buttons: kSecondaryButton);
+          await tester.pumpAndSettle();
+          expect(tv.controller!.selection, isNull);
+          expect(engine.writes, ['echo hi\rwhoami']);
+          engine.writes.clear();
+          clip = '';
+          await tester.tap(view, buttons: kSecondaryButton);
+          await tester.pumpAndSettle();
+          expect(engine.writes, isEmpty);
+        }
+        await tester.pumpWidget(const SizedBox());
+      }
     },
   );
   testWidgets('Windows keyboard, IME and focus after quick command', (

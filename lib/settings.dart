@@ -44,14 +44,16 @@ extension _Settings on _Desk {
   }
 
   TerminalTheme terminalTheme() => TerminalTheme(
+    // xterm paints cursor and selection on top of glyph cells, so both need
+    // translucency to keep text beneath them legible in dark and light themes.
     cursor: ansiColor(
       'cursor',
       dark ? const Color(0xffaadccc) : const Color(0xff324957),
-    ),
+    ).withValues(alpha: dark ? .52 : .45),
     selection: ansiColor(
       'selectionBackground',
-      dark ? const Color(0xff435462) : const Color(0xffb9d1e5),
-    ),
+      dark ? const Color(0xff5b8fc7) : const Color(0xff2f7ec8),
+    ).withValues(alpha: dark ? .42 : .30),
     foreground: ansiColor(
       'foreground',
       dark ? const Color(0xffd9dce1) : const Color(0xff253748),
@@ -92,13 +94,22 @@ extension _Settings on _Desk {
       'brightGreen',
       dark ? const Color(0xff6ddfb6) : const Color(0xff087451),
     ),
-    brightYellow: ansiColor('brightYellow', const Color(0xfff1c778)),
+    brightYellow: ansiColor(
+      'brightYellow',
+      dark ? const Color(0xfff1c778) : const Color(0xff8c5808),
+    ),
     brightBlue: ansiColor(
       'brightBlue',
       dark ? const Color(0xff82b3ff) : const Color(0xff2556ac),
     ),
-    brightMagenta: ansiColor('brightMagenta', const Color(0xffe399bc)),
-    brightCyan: ansiColor('brightCyan', const Color(0xff71d1e4)),
+    brightMagenta: ansiColor(
+      'brightMagenta',
+      dark ? const Color(0xffe399bc) : const Color(0xff9b3c70),
+    ),
+    brightCyan: ansiColor(
+      'brightCyan',
+      dark ? const Color(0xff71d1e4) : const Color(0xff067685),
+    ),
     brightWhite: ansiColor('brightWhite', Colors.white),
     searchHitBackground: blue,
     searchHitBackgroundCurrent: green,

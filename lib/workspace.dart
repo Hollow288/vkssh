@@ -8,6 +8,7 @@ class Session {
   final ft = TransferState();
   String get title => host['name'] ?? '文件传输';
   final term = Terminal(maxLines: 5000);
+  final controller = TerminalController();
   final focus = FocusNode();
   final terminalKey = GlobalKey<TerminalViewState>();
   final scroll = ScrollController();
@@ -75,12 +76,32 @@ class Session {
     timer?.cancel();
     if (host.isNotEmpty) core.send('close', {'sid': id});
     metrics.dispose();
+    controller.dispose();
     scroll.dispose();
     focus.dispose();
   }
 }
 
 extension _Workspace on _Desk {
+  Future<void> pasteTerminal(Session s) async {
+    if (!s.ready) return;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (!mounted ||
+        !sessions.contains(s) ||
+        !s.ready ||
+        text == null ||
+        text.isEmpty) {
+      return;
+    }
+    s.controller.clearSelection();
+    s.term.paste(text.replaceAll('\r\n', '\r'));
+    if (s.scroll.hasClients && s.scroll.position.extentAfter > 0) {
+      s.scroll.jumpTo(s.scroll.position.maxScrollExtent);
+    }
+    s.terminalKey.currentState?.requestKeyboard();
+  }
+
   void resumeInput(Session s, {bool explicit = false}) {
     if (s.ftp || (!explicit && !Platform.isWindows && compact)) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -521,9 +542,21 @@ extension _Workspace on _Desk {
                                 TerminalView(
                                   s.term,
                                   key: s.terminalKey,
+                                  controller: s.controller,
                                   focusNode: s.focus,
                                   scrollController: s.scroll,
                                   onKeyEvent: s.hardwareInput,
+                                  onSecondaryTapUp: (_, _) => pasteTerminal(s),
+                                  shortcuts: {
+                                    ...defaultTerminalShortcuts,
+                                    const SingleActivator(
+                                      LogicalKeyboardKey.keyV,
+                                      control: true,
+                                      shift: true,
+                                    ): const PasteTextIntent(
+                                      SelectionChangedCause.keyboard,
+                                    ),
+                                  },
                                   keyboardType: TextInputType.text,
                                   keyboardAppearance: dark
                                       ? Brightness.dark

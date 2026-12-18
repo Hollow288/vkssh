@@ -462,7 +462,8 @@ async fn detect_os(conn: &Handle) -> Option<(&'static str, String)> {
     timeout(Duration::from_secs(4), probe).await.ok().flatten()
 }
 
-// Only use a Bash-specific startup command if the remote account supports it.
+// Only use a Bash-specific startup command if the remote account supports it
+// and is not configured to use another interactive shell (zsh, fish, etc.).
 // Some SSH servers accept a shell but reject all exec requests.
 async fn supports_directory_link(conn: &Handle) -> bool {
     let check = async {
@@ -470,7 +471,7 @@ async fn supports_directory_link(conn: &Handle) -> bool {
         probe
             .exec(
                 true,
-                "command -v bash && command -v base64 && command -v tr",
+                "command -v bash && command -v base64 && command -v tr && case \"${SHELL:-}\" in *zsh|*fish|*csh|*nu|*pwsh) exit 1;; esac",
             )
             .await
             .ok()?;
@@ -486,7 +487,60 @@ async fn supports_directory_link(conn: &Handle) -> bool {
     matches!(timeout(Duration::from_secs(3), check).await, Ok(Some(true)))
 }
 
-const BASH: &str = r#"bash --rcfile <(printf '%s\n' 'if [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi' '__desk_pwd(){ printf "\033]777;desk;%s\007" "$(printf %s "$PWD" | base64 | tr -d "\n")"; }' 'PROMPT_COMMAND="__desk_pwd; $PROMPT_COMMAND"' 'PS1="$PS1"'\''\[\e]133;B\a\]'\'' ' 'PS0="\[\e]133;C\a\]"') -i"#;
+const BASH_RC: &str = r#"if [ ! -f "$HOME/.hushlogin" ]; then (
+  PATH="$PATH:/usr/sbin:/sbin:/usr/bin:/bin"
+  if [ -s /run/motd.dynamic ]; then
+    cat /run/motd.dynamic 2>/dev/null
+  elif [ -x /etc/update-motd.d/10-uname ]; then
+    /etc/update-motd.d/10-uname 2>/dev/null
+  elif [ -x /etc/update-motd.d/00-header ]; then
+    /etc/update-motd.d/00-header 2>/dev/null
+  fi
+  [ -s /etc/motd ] && cat /etc/motd 2>/dev/null
+  if [ -d /etc/motd.d ]; then
+    for f in /etc/motd.d/*; do [ -s "$f" ] && cat "$f" 2>/dev/null; done
+  fi
+  ll=""
+  if command -v lastlog >/dev/null 2>&1; then
+    ll=lastlog
+  elif command -v lastlog2 >/dev/null 2>&1; then
+    ll=lastlog2
+  fi
+  if [ -n "$ll" ] && command -v awk >/dev/null 2>&1; then
+    LC_ALL=C "$ll" -u "$(id -un)" 2>/dev/null | awk 'NR==2 && NF>=7 && $2 !~ /^\*/ {
+      if ($3 ~ /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/) { from=""; i=3 } else { from=$3; i=4 }
+      t=""
+      for (; i<=NF; i++) if ($i !~ /^([+-][0-9]{4}|[A-Z]{2,5})$/) t=(t?t" ":"")$i
+      if (t != "") {
+        if (from != "") printf "Last login: %s from %s\n", t, from
+        else printf "Last login: %s on %s\n", t, $2
+      }
+    }'
+  fi
+); fi
+[ -r /etc/profile ] && . /etc/profile
+if [ -r "$HOME/.bash_profile" ]; then
+  . "$HOME/.bash_profile"
+elif [ -r "$HOME/.bash_login" ]; then
+  . "$HOME/.bash_login"
+elif [ -r "$HOME/.profile" ]; then
+  . "$HOME/.profile"
+elif [ -r "$HOME/.bashrc" ]; then
+  . "$HOME/.bashrc"
+fi
+__desk_pwd(){ printf "\033]777;desk;%s\007" "$(printf %s "$PWD" | base64 | tr -d "\n")"; }
+PROMPT_COMMAND="__desk_pwd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+PS1="$PS1"'\[\e]133;B\a\]'
+PS0='\[\e]133;C\a\]'"#;
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn bash_command() -> String {
+    let inner = format!("bash --rcfile <(printf '%s\\n' {}) -i", sh_quote(BASH_RC));
+    format!("bash -c {}", sh_quote(&inner))
+}
 pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
     let elevated = m["kind"] == "ftp"
         && m["host"]["user"] != "root"
@@ -508,8 +562,7 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
         c.request_pty(false, "xterm-256color", 100, 28, 0, 0, &[])
             .await?;
         if linked {
-            let cmd = format!("bash -c '{}'", BASH.replace('\'', "'\\''"));
-            c.exec(true, cmd).await?
+            c.exec(true, bash_command()).await?
         } else {
             c.request_shell(true).await?
         }
@@ -637,5 +690,17 @@ mod tests {
         );
         assert_eq!(parse_os("Linux\n"), Some(("linux", "Linux".into())));
         assert_eq!(parse_os("Unknown command\n"), None);
+    }
+
+    #[test]
+    fn builds_bash_login_command() {
+        assert!(!BASH_RC.contains('\r'));
+        let cmd = bash_command();
+        assert!(cmd.starts_with("bash -c '"));
+        assert!(cmd.contains("__desk_pwd"));
+        assert!(cmd.contains("/etc/motd"));
+        assert!(cmd.contains("/run/motd.dynamic"));
+        assert!(cmd.contains("lastlog"));
+        assert!(cmd.contains("/etc/profile"));
     }
 }
