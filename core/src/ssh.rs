@@ -510,7 +510,7 @@ const BASH_RC: &str = r#"if [ ! -f "$HOME/.hushlogin" ]; then (
     LC_ALL=C "$ll" -u "$(id -un)" 2>/dev/null | awk 'NR==2 && NF>=7 && $2 !~ /^\*/ {
       if ($3 ~ /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/) { from=""; i=3 } else { from=$3; i=4 }
       t=""
-      for (; i<=NF; i++) if ($i !~ /^([+-][0-9]{4}|[A-Z]{2,5})$/) t=(t?t" ":"")$i
+      for (; i<=NF; i++) if ($i !~ /^([+-][0-9][0-9][0-9][0-9]|[A-Z][A-Z]+)$/) t=(t?t" ":"")$i
       if (t != "") {
         if (from != "") printf "Last login: %s from %s\n", t, from
         else printf "Last login: %s on %s\n", t, $2

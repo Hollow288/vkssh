@@ -129,6 +129,55 @@ void main() {
     old['ui']['green'] = 'url(file)';
     expect(() => parsePalette(old), throwsFormatException);
   });
+  test('Traffic rate formatting and Y-axis ceiling scale cleanly', () {
+    expect(formatTrafficRate(0), (value: '0.0', unit: 'KB/s', shortUnit: 'K'));
+    expect(formatTrafficRate(2.5 / 1024), (
+      value: '2.5',
+      unit: 'KB/s',
+      shortUnit: 'K',
+    ));
+    expect(formatTrafficRate(512 / 1024), (
+      value: '512',
+      unit: 'KB/s',
+      shortUnit: 'K',
+    ));
+    expect(formatTrafficRate(1.25), (
+      value: '1.25',
+      unit: 'MB/s',
+      shortUnit: 'M',
+    ));
+    expect(formatTrafficRate(24.6), (
+      value: '24.6',
+      unit: 'MB/s',
+      shortUnit: 'M',
+    ));
+    expect(formatTrafficRate(2048), (
+      value: '2.00',
+      unit: 'GB/s',
+      shortUnit: 'G',
+    ));
+
+    expect(formatTrafficTick(trafficCeiling(0)), '4 K');
+    expect(formatTrafficTick(trafficCeiling(0) / 2), '2 K');
+    expect(formatTrafficTick(trafficCeiling(6 / 1024)), '10 K');
+    expect(formatTrafficTick(trafficCeiling(6 / 1024) / 2), '5 K');
+    expect(formatTrafficTick(trafficCeiling(0.75)), '1 M');
+    expect(formatTrafficTick(trafficCeiling(0.75) / 2), '0.5 M');
+    expect(formatTrafficTick(trafficCeiling(1.4)), '2 M');
+    expect(formatTrafficTick(trafficCeiling(1.4) / 2), '1 M');
+    expect(formatTrafficTick(0), '0');
+
+    final stats = ServerStats();
+    expect(stats.showUp, isTrue);
+    expect(stats.showDown, isTrue);
+    stats.toggleTraffic(0);
+    expect(stats.showUp, isFalse);
+    expect(stats.showDown, isTrue);
+    stats.toggleTraffic(1);
+    expect(stats.showDown, isFalse);
+    stats.toggleTraffic(0);
+    expect(stats.showUp, isTrue);
+  });
   test('OS vector icons parse cleanly and aliases normalize', () {
     expect(normalizeOsId('Ubuntu'), 'ubuntu');
     expect(normalizeOsId('archlinux'), 'arch');
@@ -321,6 +370,133 @@ void main() {
         }
         await tester.pumpWidget(const SizedBox());
       }
+    },
+  );
+  test('Mobile virtual modifier character transform works cleanly', () {
+    expect(applyVirtualModifiers('c', ctrl: true, alt: false), '\x03');
+    expect(applyVirtualModifiers(' ', ctrl: true, alt: false), '\x00');
+    expect(applyVirtualModifiers('[', ctrl: true, alt: false), '\x1b');
+    expect(applyVirtualModifiers('b', ctrl: false, alt: true), '\x1bb');
+    expect(applyVirtualModifiers('c', ctrl: true, alt: true), '\x1b\x03');
+    expect(applyVirtualModifiers('hello', ctrl: true, alt: false), isNull);
+  });
+  testWidgets(
+    'Mobile terminal supports press-and-hold, sticky, and locked Ctrl/Alt',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final engine = Fixture()..desktop = false;
+      final profile = blank('本地');
+      profile['hosts'].add(<String, dynamic>{
+        'name': 'mobile-ssh',
+        'id': 'm1',
+        'ip': '192.0.2.30',
+        'port': 22,
+        'user': 'root',
+        'auth': '密码',
+        'secret': 'fixture',
+        'proxy': 'direct',
+      });
+      await tester.pumpWidget(
+        DeskApp(
+          engine: engine,
+          seed: {
+            'people': [profile],
+            'ui': <String, dynamic>{},
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('SSH 连接').first);
+      await tester.pump(const Duration(milliseconds: 380));
+      await tester.pumpAndSettle();
+      engine.event!({'event': 'ready', 'sid': engine.sid});
+      engine.output('root@host:~# ');
+      await tester.pumpAndSettle();
+
+      final ctrlFinder = find.byKey(const ValueKey('mobile-key-ctrl'));
+      final altFinder = find.byKey(const ValueKey('mobile-key-alt'));
+      final tv = tester.widget<TerminalView>(find.byType(TerminalView));
+      expect(ctrlFinder, findsOneWidget);
+      expect(altFinder, findsOneWidget);
+
+      // 1. Hold Ctrl while pressing Left arrow and typing 'c', then release Ctrl.
+      final holdCtrl = await tester.startGesture(tester.getCenter(ctrlFinder));
+      await tester.pump();
+      await tester.tap(find.byTooltip('arrowLeft'));
+      await tester.pump();
+      tv.terminal.textInput('c');
+      await tester.pump();
+      await holdCtrl.up();
+      await tester.pump();
+      tv.terminal.textInput('c');
+      await tester.pump();
+      expect(engine.writes, ['\x1b[1;5D', '\x03', 'c']);
+      engine.writes.clear();
+
+      // 2. Quick tap Ctrl (one-shot sticky), then type 'd', then plain 'd'.
+      await tester.tap(ctrlFinder);
+      await tester.pump();
+      tv.terminal.textInput('d');
+      await tester.pump();
+      tv.terminal.textInput('d');
+      await tester.pump();
+      expect(engine.writes, ['\x04', 'd']);
+      engine.writes.clear();
+
+      // 3. Long-press Ctrl to lock, send multiple Ctrl keys, then tap to unlock.
+      final lockCtrl = await tester.startGesture(tester.getCenter(ctrlFinder));
+      await tester.pump(const Duration(milliseconds: 500));
+      await lockCtrl.up();
+      await tester.pump();
+      tv.terminal.textInput('a');
+      tv.terminal.textInput('e');
+      await tester.pump();
+      await tester.tap(ctrlFinder);
+      await tester.pump();
+      tv.terminal.textInput('a');
+      await tester.pump();
+      expect(engine.writes, ['\x01', '\x05', 'a']);
+      engine.writes.clear();
+
+      // 4. Double-tap Ctrl locks it too; drag cancels hold without toggling.
+      await tester.tap(ctrlFinder);
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(ctrlFinder);
+      await tester.pump();
+      tv.terminal.textInput('b');
+      tv.terminal.textInput('n');
+      await tester.pump();
+      expect(engine.writes, ['\x02', '\x0e']);
+      engine.writes.clear();
+      final dragCtrl = await tester.startGesture(tester.getCenter(ctrlFinder));
+      await tester.pump();
+      await dragCtrl.moveBy(const Offset(24, 0));
+      await dragCtrl.up();
+      await tester.pump();
+      // Still locked after drag cancel, then tap unlocks.
+      tv.terminal.textInput('w');
+      await tester.pump();
+      await tester.tap(ctrlFinder);
+      await tester.pump();
+      tv.terminal.textInput('w');
+      await tester.pump();
+      expect(engine.writes, ['\x17', 'w']);
+      engine.writes.clear();
+
+      // 5. Hold Alt while typing 'b', then release Alt.
+      final holdAlt = await tester.startGesture(tester.getCenter(altFinder));
+      await tester.pump();
+      tv.terminal.textInput('b');
+      await tester.pump();
+      await holdAlt.up();
+      await tester.pump();
+      expect(engine.writes, ['\x1bb']);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 400));
     },
   );
   testWidgets('Windows keyboard, IME and focus after quick command', (
@@ -1428,7 +1604,14 @@ void main() {
         await tap(find.byTooltip('专注模式'));
         expect(find.text('平均负载'), findsNothing);
         await tap(find.byTooltip('退出专注模式'));
-        await tap(find.byTooltip('按内存排序'));
+        await tester.tap(find.byTooltip('按内存排序'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('traffic-toggle-0')));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('点击显示上传曲线'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('traffic-toggle-0')));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('点击隐藏上传曲线'), findsOneWidget);
       }
       if (size.width <= 390) {
         tester.view.viewInsets = const FakeViewPadding(bottom: 265);

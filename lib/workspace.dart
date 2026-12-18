@@ -1,17 +1,235 @@
 part of 'main.dart';
 
+enum ModifierMode { off, once, locked }
+
+class ModifierState {
+  ModifierMode mode = ModifierMode.off;
+  bool held = false;
+  bool usedWhileHeld = false;
+  bool _longLockFired = false;
+  bool _doubleTapReady = false;
+  int? pointer;
+  Offset? downPosition;
+  Timer? _lockTimer;
+  Timer? _tapTimer;
+
+  bool get active => held || mode != ModifierMode.off;
+  bool get locked => mode == ModifierMode.locked || (_longLockFired && held);
+
+  void pointerDown(int id, Offset position, {VoidCallback? onLock}) {
+    if (pointer != null) return;
+    pointer = id;
+    downPosition = position;
+    held = true;
+    usedWhileHeld = false;
+    _longLockFired = false;
+    _lockTimer?.cancel();
+    _lockTimer = Timer(const Duration(milliseconds: 420), () {
+      if (!held || usedWhileHeld) return;
+      _longLockFired = true;
+      onLock?.call();
+    });
+  }
+
+  bool pointerMove(int id, Offset position) {
+    if (pointer != id || downPosition == null) return false;
+    if ((position - downPosition!).distance > 12) {
+      _cancelHold();
+      return true;
+    }
+    return false;
+  }
+
+  void pointerUp(int id) {
+    if (pointer != id) return;
+    final used = usedWhileHeld;
+    final longLocked = _longLockFired;
+    _cancelHold();
+    if (used) {
+      _clearDoubleTap();
+      mode = ModifierMode.off;
+      return;
+    }
+    if (longLocked) {
+      _clearDoubleTap();
+      mode = mode == ModifierMode.locked
+          ? ModifierMode.off
+          : ModifierMode.locked;
+      return;
+    }
+    if (mode == ModifierMode.off) {
+      mode = ModifierMode.once;
+      _armDoubleTap();
+    } else if (mode == ModifierMode.once && _doubleTapReady) {
+      _clearDoubleTap();
+      mode = ModifierMode.locked;
+    } else {
+      _clearDoubleTap();
+      mode = ModifierMode.off;
+    }
+  }
+
+  void pointerCancel(int id) {
+    if (pointer != id) return;
+    _cancelHold();
+  }
+
+  bool consume() {
+    if (held) {
+      final wasVisualLocked = _longLockFired;
+      usedWhileHeld = true;
+      _longLockFired = false;
+      _lockTimer?.cancel();
+      _lockTimer = null;
+      return wasVisualLocked;
+    }
+    if (mode == ModifierMode.once) {
+      _clearDoubleTap();
+      mode = ModifierMode.off;
+      return true;
+    }
+    return false;
+  }
+
+  void _armDoubleTap() {
+    _tapTimer?.cancel();
+    _doubleTapReady = true;
+    _tapTimer = Timer(const Duration(milliseconds: 350), () {
+      _doubleTapReady = false;
+      _tapTimer = null;
+    });
+  }
+
+  void _clearDoubleTap() {
+    _tapTimer?.cancel();
+    _tapTimer = null;
+    _doubleTapReady = false;
+  }
+
+  void _cancelHold() {
+    _lockTimer?.cancel();
+    _lockTimer = null;
+    pointer = null;
+    downPosition = null;
+    held = false;
+    usedWhileHeld = false;
+    _longLockFired = false;
+  }
+
+  void reset() {
+    _cancelHold();
+    _clearDoubleTap();
+    mode = ModifierMode.off;
+  }
+}
+
+String? applyVirtualModifiers(
+  String text, {
+  required bool ctrl,
+  required bool alt,
+}) {
+  if ((!ctrl && !alt) || text.length != 1) return null;
+  final code = text.codeUnitAt(0);
+  var out = text;
+  if (ctrl) {
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      out = String.fromCharCode(code & 31);
+    } else {
+      final mapped = switch (code) {
+        32 || 50 || 64 => '\x00',
+        51 || 91 => '\x1b',
+        52 || 92 => '\x1c',
+        53 || 93 => '\x1d',
+        54 || 94 => '\x1e',
+        47 || 55 || 95 => '\x1f',
+        56 || 63 => '\x7f',
+        _ => null,
+      };
+      if (mapped == null) {
+        if (!alt) return null;
+      } else {
+        out = mapped;
+      }
+    }
+  }
+  return alt ? '\x1b$out' : out;
+}
+
+class DeskInputHandler implements TerminalInputHandler {
+  DeskInputHandler(this.session);
+  final Session session;
+  VoidCallback? onChanged;
+  bool _lastKeyHandled = false;
+
+  bool takeKeyHandled() {
+    final v = _lastKeyHandled;
+    _lastKeyHandled = false;
+    return v;
+  }
+
+  @override
+  String? call(TerminalKeyboardEvent event) {
+    final vCtrl = session.ctrlMod.active;
+    final vAlt = session.altMod.active;
+    if (!vCtrl && !vAlt) return defaultInputHandler.call(event);
+
+    final ctrl = event.ctrl || vCtrl;
+    final alt = event.alt || vAlt;
+    final effective = event.copyWith(ctrl: ctrl, alt: alt);
+    var out = const KeytabInputHandler().call(effective);
+    if (out == null) {
+      final key = event.key;
+      if (key.index >= TerminalKey.keyA.index &&
+          key.index <= TerminalKey.keyZ.index) {
+        final idx = key.index - TerminalKey.keyA.index;
+        final ch = ctrl
+            ? String.fromCharCode(idx + 1)
+            : String.fromCharCode((event.shift ? 65 : 97) + idx);
+        out = alt ? '\x1b$ch' : ch;
+      } else if (ctrl) {
+        final mapped = switch (key) {
+          TerminalKey.space || TerminalKey.digit2 => '\x00',
+          TerminalKey.bracketLeft || TerminalKey.digit3 => '\x1b',
+          TerminalKey.backslash || TerminalKey.digit4 => '\x1c',
+          TerminalKey.bracketRight || TerminalKey.digit5 => '\x1d',
+          TerminalKey.digit6 => '\x1e',
+          TerminalKey.slash || TerminalKey.minus || TerminalKey.digit7 => '\x1f',
+          TerminalKey.digit8 => '\x7f',
+          _ => null,
+        };
+        if (mapped != null) out = alt ? '\x1b$mapped' : mapped;
+      }
+    }
+    if (out != null) {
+      _lastKeyHandled = true;
+      var changed = false;
+      if (vCtrl) changed |= session.ctrlMod.consume();
+      if (vAlt) changed |= session.altMod.consume();
+      if (changed) onChanged?.call();
+    }
+    return out;
+  }
+}
+
 class Session {
-  Session(this.id, this.host, this.ftp);
+  Session(this.id, this.host, this.ftp) {
+    inputHandler = DeskInputHandler(this);
+    term = Terminal(maxLines: 5000, inputHandler: inputHandler);
+  }
   final int id;
   final J host;
   final bool ftp;
   final ft = TransferState();
   String get title => host['name'] ?? '文件传输';
-  final term = Terminal(maxLines: 5000);
+  late final DeskInputHandler inputHandler;
+  late final Terminal term;
   final controller = TerminalController();
   final focus = FocusNode();
   final terminalKey = GlobalKey<TerminalViewState>();
   final scroll = ScrollController();
+  final ctrlMod = ModifierState();
+  final altMod = ModifierState();
+  bool get ctrl => ctrlMod.active;
   String snippetFolder = '';
   void insert(String text) {
     term.textInput(text);
@@ -29,6 +247,8 @@ class Session {
         !ready ||
         !node.hasPrimaryFocus ||
         event is KeyUpEvent ||
+        ctrlMod.active ||
+        altMod.active ||
         keys.isControlPressed ||
         keys.isAltPressed ||
         keys.isMetaPressed ||
@@ -46,8 +266,7 @@ class Session {
       files = false,
       monitor = true,
       bottom = true,
-      hideDots = true,
-      ctrl = false;
+      hideDots = true;
   bool sudoRequested = false;
   bool idle = false, dirty = false, transferring = false;
   int mode = 0, link = 2, version = 0, localVersion = 0;
@@ -74,6 +293,8 @@ class Session {
   Timer? timer;
   void close(Engine core) {
     timer?.cancel();
+    ctrlMod.reset();
+    altMod.reset();
     if (host.isNotEmpty) core.send('close', {'sid': id});
     metrics.dispose();
     controller.dispose();
@@ -244,13 +465,23 @@ extension _Workspace on _Desk {
       });
       if (s.ready) tx(s, 'resize', {'cols': cols, 'rows': rows});
     };
+    s.inputHandler.onChanged = refresh;
     s.term.onOutput = (text) {
+      final fromKeyInput = s.inputHandler.takeKeyHandled();
       if (!s.ready || text.isEmpty) return;
-      if (s.ctrl) {
-        final code = text.isEmpty ? 0 : text.codeUnitAt(0);
-        if (code >= 64 && code <= 127) text = String.fromCharCode(code & 31);
-        s.ctrl = false;
-        refresh();
+      if (!fromKeyInput && (s.ctrlMod.active || s.altMod.active)) {
+        final modified = applyVirtualModifiers(
+          text,
+          ctrl: s.ctrlMod.active,
+          alt: s.altMod.active,
+        );
+        if (modified != null) {
+          text = modified;
+          var changed = false;
+          if (s.ctrlMod.active) changed |= s.ctrlMod.consume();
+          if (s.altMod.active) changed |= s.altMod.consume();
+          if (changed) refresh();
+        }
       }
       if (text == '\r' || text == '\n' || text == '\x03') {
         if (text != '\x03' &&
@@ -388,6 +619,8 @@ extension _Workspace on _Desk {
         s.timer?.cancel();
         s.ready = false;
         s.files = false;
+        s.ctrlMod.reset();
+        s.altMod.reset();
     }
     refresh();
   }
@@ -444,6 +677,162 @@ extension _Workspace on _Desk {
       : a['folder']
       ? -1
       : 1;
+  Widget mobileKeyBar(
+    Session s, {
+    required bool showSummary,
+    required bool short,
+  }) {
+    void keepKeyboard() {
+      final state = s.terminalKey.currentState;
+      if (state != null) {
+        state.requestKeyboard();
+      } else {
+        s.focus.requestFocus();
+      }
+    }
+
+    Widget keyLabel(String text, TerminalKey key, {double width = 38}) =>
+        InkWell(
+          canRequestFocus: false,
+          borderRadius: radius,
+          onTap: () {
+            s.term.keyInput(key);
+            keepKeyboard();
+          },
+          child: SizedBox(
+            width: width,
+            height: 36,
+            child: Center(child: txt(text, fs: 12.5)),
+          ),
+        );
+
+    Widget keyIcon(IconData icon, String tip, VoidCallback onTap) => Tooltip(
+      message: tip,
+      child: InkWell(
+        canRequestFocus: false,
+        borderRadius: radius,
+        onTap: onTap,
+        child: SizedBox(
+          width: 34,
+          height: 36,
+          child: Center(child: ico(icon, size: 16, c: ink)),
+        ),
+      ),
+    );
+
+    Widget modifierKey(String label, ModifierState mod, ValueKey<String> key) {
+      final on = mod.active;
+      final locked = mod.locked;
+      final fg = locked ? (dark ? black : Colors.white) : (on ? green : ink);
+      final bg = locked
+          ? green
+          : on
+          ? activeBg
+          : Colors.transparent;
+      return Semantics(
+        button: true,
+        label: '$label（按住组合键 / 轻点单次 / 长按或双击锁定）',
+        child: Listener(
+          key: key,
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            mod.pointerDown(
+              e.pointer,
+              e.position,
+              onLock: () {
+                HapticFeedback.selectionClick();
+                if (mounted) refresh();
+              },
+            );
+            keepKeyboard();
+            refresh();
+          },
+          onPointerMove: (e) {
+            if (mod.pointerMove(e.pointer, e.position)) refresh();
+          },
+          onPointerUp: (e) {
+            mod.pointerUp(e.pointer);
+            keepKeyboard();
+            refresh();
+          },
+          onPointerCancel: (e) {
+            mod.pointerCancel(e.pointer);
+            refresh();
+          },
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 30),
+            margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: radius,
+              border: on && !locked
+                  ? Border.all(color: green.withValues(alpha: .45))
+                  : null,
+            ),
+            child: txt(label, c: fg, fs: 12.5, bold: on),
+          ),
+        ),
+      );
+    }
+
+    // Keep Ctrl/Alt pinned outside SingleChildScrollView so holding a modifier
+    // never activates Scrollable's IgnorePointer and blocks multi-touch key taps.
+    return Focus(
+      canRequestFocus: false,
+      descendantsAreFocusable: false,
+      child: SizedBox(
+        height: 40,
+        child: Row(
+          children: [
+            space(4),
+            if (!showSummary) tool(L.activity, '监控', () => showMetrics(s)),
+            if (!short)
+              btn(L.panelBottom, '文件面板', () {
+                foldDock(s);
+              }, chosen: s.bottom),
+            modifierKey('Ctrl', s.ctrlMod, const ValueKey('mobile-key-ctrl')),
+            modifierKey('Alt', s.altMod, const ValueKey('mobile-key-alt')),
+            Container(
+              width: 1,
+              height: 18,
+              margin: const EdgeInsets.symmetric(horizontal: 3),
+              color: line,
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.only(right: 4),
+                child: Row(
+                  children: [
+                    keyLabel('Esc', TerminalKey.escape),
+                    keyLabel('Tab', TerminalKey.tab),
+                    for (final k in [
+                      (L.arrowLeft, TerminalKey.arrowLeft),
+                      (L.arrowUp, TerminalKey.arrowUp),
+                      (L.arrowDown, TerminalKey.arrowDown),
+                      (L.arrowRight, TerminalKey.arrowRight),
+                    ])
+                      keyIcon(k.$1, k.$2.name, () {
+                        s.term.keyInput(k.$2);
+                        keepKeyboard();
+                      }),
+                    keyIcon(L.clipboardPaste, '粘贴', () => pasteTerminal(s)),
+                    keyLabel('Home', TerminalKey.home, width: 46),
+                    keyLabel('End', TerminalKey.end, width: 38),
+                    keyLabel('PgUp', TerminalKey.pageUp, width: 44),
+                    keyLabel('PgDn', TerminalKey.pageDown, width: 44),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget workspace(Session s) {
     if (s.ftp) return transferView(s);
     final showSide = !compact && s.monitor;
@@ -482,56 +871,7 @@ extension _Workspace on _Desk {
                     children: [
                       if (showSummary) summary(s),
                       if (compact && !full && h > 86)
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
-                              if (!showSummary)
-                                tool(L.activity, '监控', () => showMetrics(s)),
-                              if (!short)
-                                btn(L.panelBottom, '文件面板', () {
-                                  foldDock(s);
-                                }, chosen: s.bottom),
-                              for (final k in [
-                                ('Esc', TerminalKey.escape),
-                                ('Tab', TerminalKey.tab),
-                              ])
-                                TextButton(
-                                  onPressed: () {
-                                    s.term.keyInput(k.$2);
-                                    s.focus.requestFocus();
-                                  },
-                                  style: TextButton.styleFrom(
-                                    minimumSize: const Size(40, 36),
-                                    padding: EdgeInsets.zero,
-                                  ),
-                                  child: txt(k.$1),
-                                ),
-                              TextButton(
-                                onPressed: () {
-                                  s.ctrl = !s.ctrl;
-                                  s.focus.requestFocus();
-                                  refresh();
-                                },
-                                style: TextButton.styleFrom(
-                                  minimumSize: const Size(44, 36),
-                                  padding: EdgeInsets.zero,
-                                ),
-                                child: txt('Ctrl', c: s.ctrl ? green : ink),
-                              ),
-                              for (final k in [
-                                (L.arrowLeft, TerminalKey.arrowLeft),
-                                (L.arrowUp, TerminalKey.arrowUp),
-                                (L.arrowDown, TerminalKey.arrowDown),
-                                (L.arrowRight, TerminalKey.arrowRight),
-                              ])
-                                btn(k.$1, k.$2.name, () {
-                                  s.term.keyInput(k.$2);
-                                  s.focus.requestFocus();
-                                }),
-                            ],
-                          ),
-                        ),
+                        mobileKeyBar(s, showSummary: showSummary, short: short),
                       if (!full)
                         Expanded(
                           child: ColoredBox(

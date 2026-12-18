@@ -2,22 +2,104 @@ part of 'main.dart';
 
 typedef ProcessSample = ({String name, double cpu, int rss});
 
+typedef TrafficRate = ({String value, String unit, String shortUnit});
+
+TrafficRate formatTrafficRate(double mbps) {
+  final safe = mbps.isFinite && mbps > 0 ? mbps : 0.0;
+  if (safe >= 1024) {
+    return (
+      value: (safe / 1024).toStringAsFixed(safe >= 10240 ? 1 : 2),
+      unit: 'GB/s',
+      shortUnit: 'G',
+    );
+  }
+  if (safe >= 1) {
+    return (
+      value: safe >= 100
+          ? safe.toStringAsFixed(0)
+          : safe >= 10
+          ? safe.toStringAsFixed(1)
+          : safe.toStringAsFixed(2),
+      unit: 'MB/s',
+      shortUnit: 'M',
+    );
+  }
+  final kbps = safe * 1024;
+  return (
+    value: kbps >= 100 ? kbps.toStringAsFixed(0) : kbps.toStringAsFixed(1),
+    unit: 'KB/s',
+    shortUnit: 'K',
+  );
+}
+
+// Pick a clean ceiling (in MB/s) whose half-step also renders without ugly decimals.
+double trafficCeiling(double peakMbps) {
+  final kbps = (peakMbps.isFinite && peakMbps > 0 ? peakMbps : 0.0) * 1024 * 1.12;
+  const stepsKbps = <double>[
+    4,
+    10,
+    20,
+    40,
+    100,
+    200,
+    500,
+    1024,
+    2048,
+    4096,
+    10240,
+    20480,
+    40960,
+    102400,
+    204800,
+    512000,
+    1048576,
+  ];
+  for (final step in stepsKbps) {
+    if (kbps <= step) return step / 1024;
+  }
+  var step = 2097152.0;
+  while (step < kbps) {
+    step *= 2;
+  }
+  return step / 1024;
+}
+
+String formatTrafficTick(double mbps) {
+  if (mbps <= 0) return '0';
+  String trim(double v) =>
+      v.toStringAsFixed(v >= 10 || v == v.roundToDouble() ? 0 : 1)
+          .replaceFirst(RegExp(r'\.0$'), '');
+  if (mbps >= 1024) return '${trim(mbps / 1024)} G';
+  if (mbps >= 0.5) return '${trim(mbps)} M';
+  return '${trim(mbps * 1024)} K';
+}
+
 class ServerStats extends ChangeNotifier {
-  bool memory = false, busy = false;
+  bool memory = false, busy = false, showUp = true, showDown = true;
   String os = '', uptime = '', averages = '', error = '';
   int? ms;
   List<double> load = [0, 0, 0], previous = [];
   List<String> info = ['—', '—', '—'];
   List<ProcessSample> processes = [];
   final samples = <List<double>>[];
+  void toggleTraffic(int i) {
+    if (i == 0) {
+      showUp = !showUp;
+    } else {
+      showDown = !showDown;
+    }
+    notifyListeners();
+  }
   String percent(int i) {
     if (previous.isEmpty) return '—';
     final value = double.parse((load[i] * 100).toStringAsFixed(i == 0 ? 2 : 0));
     return '${value.toString().replaceFirst(RegExp(r'\.0$'), '')}%';
   }
 
-  String rate(int i) =>
-      samples.isEmpty ? '0.00' : samples.last[i].toStringAsFixed(2);
+  TrafficRate rateParts(int i) =>
+      formatTrafficRate(samples.isEmpty ? 0.0 : samples.last[i]);
+
+  String rate(int i) => rateParts(i).value;
   void update(String raw, int elapsed) {
     final a = raw.trim().split('\n');
     List<String> fields(int index) => a[index].trim().split(RegExp(r'\s+'));
@@ -88,52 +170,187 @@ class ServerStats extends ChangeNotifier {
 }
 
 class _Traffic extends CustomPainter {
-  _Traffic(this.values, this.up, this.down, this.grid);
+  _Traffic(
+    this.values,
+    this.up,
+    this.down,
+    this.grid,
+    this.labelColor,
+    this.dark,
+    this.showUp,
+    this.showDown,
+  );
   final List<List<double>> values;
-  final Color up, down, grid;
+  final Color up, down, grid, labelColor;
+  final bool dark, showUp, showDown;
+
+  static Path _smoothPath(List<Offset> pts) {
+    final path = Path();
+    if (pts.isEmpty) return path;
+    path.moveTo(pts.first.dx, pts.first.dy);
+    final n = pts.length;
+    if (n == 2) {
+      path.lineTo(pts[1].dx, pts[1].dy);
+      return path;
+    }
+    // Fritsch-Carlson monotone cubic Hermite spline: smooth curves with zero overshoot.
+    final dx = pts[1].dx - pts[0].dx;
+    if (dx <= 0) {
+      for (int i = 1; i < n; i++) {
+        path.lineTo(pts[i].dx, pts[i].dy);
+      }
+      return path;
+    }
+    final d = List<double>.generate(n - 1, (k) => (pts[k + 1].dy - pts[k].dy) / dx);
+    final m = List<double>.filled(n, 0);
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for (int k = 1; k < n - 1; k++) {
+      if (d[k - 1] * d[k] > 0) {
+        m[k] = 2 * d[k - 1] * d[k] / (d[k - 1] + d[k]);
+      }
+    }
+    for (int k = 0; k < n - 1; k++) {
+      if (d[k] == 0) {
+        m[k] = 0;
+        m[k + 1] = 0;
+      } else {
+        final a = m[k] / d[k], b = m[k + 1] / d[k];
+        final sq = a * a + b * b;
+        if (sq > 9) {
+          final t = 3 / math.sqrt(sq);
+          m[k] = t * a * d[k];
+          m[k + 1] = t * b * d[k];
+        }
+      }
+    }
+    final step = dx / 3;
+    for (int k = 0; k < n - 1; k++) {
+      final p0 = pts[k], p1 = pts[k + 1];
+      path.cubicTo(
+        p0.dx + step,
+        p0.dy + m[k] * step,
+        p1.dx - step,
+        p1.dy - m[k + 1] * step,
+        p1.dx,
+        p1.dy,
+      );
+    }
+    return path;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
-    final height = size.height - 1;
+    if (size.width <= 1 || size.height <= 12) return;
+    final visible = <int>[if (showDown) 1, if (showUp) 0];
+    var rawPeak = 0.0;
+    for (final row in values) {
+      for (final i in visible) {
+        if (row[i] > rawPeak) rawPeak = row[i];
+      }
+    }
+    final peak = trafficCeiling(rawPeak);
+    final labels = [
+      formatTrafficTick(peak),
+      formatTrafficTick(peak / 2),
+      '0',
+    ];
+    final labelStyle = TextStyle(
+      fontSize: 10,
+      color: labelColor,
+      fontFamily: 'Inter',
+      fontFeatures: const [FontFeature.tabularFigures()],
+      height: 1.0,
+    );
+    final painters = <TextPainter>[];
+    var maxLabelW = 24.0;
+    for (final text in labels) {
+      final tp = TextPainter(
+        text: TextSpan(text: text, style: labelStyle),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      painters.add(tp);
+      maxLabelW = math.max(maxLabelW, tp.width);
+    }
+    final axisW = maxLabelW.ceilToDouble();
+    final plotLeft = axisW + 6.0;
+    final plotWidth = size.width - plotLeft;
+    if (plotWidth <= 8) return;
+    const topPad = 6.0, bottomPad = 5.0;
+    final plotTop = topPad;
+    final plotBottom = size.height - bottomPad;
+    final plotHeight = math.max(1.0, plotBottom - plotTop);
+
     final dotted = Paint()
       ..color = grid
       ..strokeWidth = 1;
-    for (int j = 0; j < 4; j++) {
-      final y = (height * j / 3).floorToDouble() + .5;
-      for (double x = 0; x < size.width; x += 5) {
-        canvas.drawLine(
-          Offset(x, y),
-          Offset(math.min(x + 2.6, size.width), y),
-          dotted,
-        );
-      }
-    }
-    final peak = values.expand((v) => v).fold(.01, math.max);
-    for (final i in [1, 0]) {
-      final color = i == 0 ? up : down;
-      final path = Path();
-      for (int j = 0; j <= 20; j++) {
-        final index = values.length - 21 + j;
-        final amount = index < 0 ? 0 : values[index][i];
-        final x = j * size.width / 20,
-            y = height - (height - 5) * amount / peak;
-        if (j == 0) {
-          path.moveTo(x, y);
-        } else {
-          path.lineTo(x, y);
+    final baseLine = Paint()
+      ..color = grid
+      ..strokeWidth = 1;
+    for (int j = 0; j < 3; j++) {
+      final y = (plotTop + plotHeight * j / 2).floorToDouble() + .5;
+      final tp = painters[j];
+      tp.paint(
+        canvas,
+        Offset(axisW - tp.width, (y - tp.height / 2).clamp(0.0, size.height - tp.height)),
+      );
+      if (j == 2) {
+        canvas.drawLine(Offset(plotLeft, y), Offset(size.width, y), baseLine);
+      } else {
+        for (double x = plotLeft; x < size.width; x += 5) {
+          canvas.drawLine(
+            Offset(x, y),
+            Offset(math.min(x + 2.6, size.width), y),
+            dotted,
+          );
         }
       }
+    }
+    if (values.isEmpty || visible.isEmpty) return;
+
+    for (final i in visible) {
+      final color = i == 0 ? up : down;
+      final pts = <Offset>[];
+      for (int j = 0; j <= 20; j++) {
+        final index = values.length - 21 + j;
+        final amount = index < 0 ? 0.0 : values[index][i];
+        final ratio = (amount / peak).clamp(0.0, 1.0);
+        pts.add(
+          Offset(
+            plotLeft + j * plotWidth / 20,
+            plotBottom - plotHeight * ratio,
+          ),
+        );
+      }
+      final stroke = _smoothPath(pts);
+      final fill = Path.from(stroke)
+        ..lineTo(size.width, plotBottom)
+        ..lineTo(plotLeft, plotBottom)
+        ..close();
+      final fillRect = Rect.fromLTRB(plotLeft, plotTop, size.width, plotBottom);
       canvas.drawPath(
-        path,
+        fill,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              color.withValues(alpha: dark ? .20 : .18),
+              color.withValues(alpha: .01),
+            ],
+          ).createShader(fillRect),
+      );
+      canvas.drawPath(
+        stroke,
         Paint()
           ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round
           ..color = color
           ..strokeWidth = 1.55,
       );
-      path.lineTo(size.width, height);
-      path.lineTo(0, height);
-      path.close();
-      canvas.drawPath(path, Paint()..color = color.withValues(alpha: .115));
+      final last = pts.last;
+      canvas.drawCircle(last, 2.3, Paint()..color = color);
     }
   }
 
@@ -142,6 +359,10 @@ class _Traffic extends CustomPainter {
       old.up != up ||
       old.down != down ||
       old.grid != grid ||
+      old.labelColor != labelColor ||
+      old.dark != dark ||
+      old.showUp != showUp ||
+      old.showDown != showDown ||
       old.values != values;
 }
 
@@ -211,10 +432,15 @@ extension _Monitoring on _Desk {
                   ),
                 for (int i = 0; i < 2; i++)
                   Flexible(
-                    child: txt(
-                      '${i == 0 ? "↑" : "↓"}${m.rate(i)}M',
-                      c: i == 0 ? blue : green,
-                      fs: 11.5,
+                    child: Builder(
+                      builder: (_) {
+                        final r = m.rateParts(i);
+                        return txt(
+                          '${i == 0 ? "↑" : "↓"}${r.value}${r.shortUnit}',
+                          c: i == 0 ? blue : green,
+                          fs: 11.5,
+                        );
+                      },
                     ),
                   ),
                 ico(L.chevronDown, size: 13),
@@ -318,16 +544,67 @@ extension _Monitoring on _Desk {
           );
           Widget rate(int i) {
             final c = i == 0 ? blue : green;
+            final on = i == 0 ? m.showUp : m.showDown;
+            final name = i == 0 ? '上传' : '下载';
+            final r = m.rateParts(i);
             return Flexible(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ico(i == 0 ? L.arrowUp : L.arrowDown, size: 14, c: c),
-                  space(3),
-                  Flexible(child: txt(m.rate(i), c: c, fs: 13, bold: true)),
-                  space(3),
-                  txt('MB/s', fs: 11, c: muted),
-                ],
+              child: Tooltip(
+                message: on ? '点击隐藏$name曲线' : '点击显示$name曲线',
+                child: Material(
+                  color: Colors.transparent,
+                  borderRadius: radius,
+                  child: InkWell(
+                    key: ValueKey('traffic-toggle-$i'),
+                    borderRadius: radius,
+                    onTap: () => m.toggleTraffic(i),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 2,
+                        vertical: 2,
+                      ),
+                      child: Opacity(
+                        opacity: on ? 1 : .55,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            ico(
+                              i == 0 ? L.arrowUp : L.arrowDown,
+                              size: 13,
+                              c: on ? c : muted,
+                            ),
+                            space(3),
+                            Flexible(
+                              child: Text.rich(
+                                TextSpan(
+                                  style: style(c: muted, fs: 10.5),
+                                  children: [
+                                    TextSpan(
+                                      text: r.value,
+                                      style: style(
+                                        c: on ? c : muted,
+                                        fs: 12.5,
+                                        bold: true,
+                                      ).copyWith(
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                    const TextSpan(text: ' '),
+                                    TextSpan(text: r.unit),
+                                  ],
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             );
           }
@@ -377,7 +654,16 @@ extension _Monitoring on _Desk {
             padding,
           );
           final chart = CustomPaint(
-            painter: _Traffic([...m.samples], blue, green, line),
+            painter: _Traffic(
+              [...m.samples],
+              blue,
+              green,
+              line,
+              muted,
+              dark,
+              m.showUp,
+              m.showDown,
+            ),
             child: const SizedBox.expand(),
           );
           final osText = m.os.isNotEmpty ? m.os : s.osLabel;
@@ -480,13 +766,13 @@ extension _Monitoring on _Desk {
             ),
             space(dense ? 8 : 9),
             if (sheet)
-              SizedBox(height: 70, child: chart)
+              SizedBox(height: 82, child: chart)
             else
               Expanded(child: chart),
             space(5),
             Row(
               children: [
-                txt('最近 20 个间隔', fs: 10.5, c: muted),
+                txt('60 秒前', fs: 10.5, c: muted),
                 const Spacer(),
                 txt('现在', fs: 10.5, c: muted),
               ],
