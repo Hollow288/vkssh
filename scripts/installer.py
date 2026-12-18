@@ -43,8 +43,9 @@ def author(bundle, work, version):
         license_text.replace('\n', '\\par\n') + '}', encoding='ascii')
     target = add(product, 'Directory', Id='TARGETDIR', Name='SourceDir')
     add(target, 'Directory', Id='ProgramMenuFolder')
-    programs = add(target, 'Directory', Id='UserProgramFilesFolder')
-    install = add(programs, 'Directory', Id='INSTALLDIR', Name='vkssh')
+    local = add(target, 'Directory', Id='LocalAppDataFolder')
+    profile = add(local, 'Directory', Id='VksshRoot', Name='vkssh')
+    install = add(profile, 'Directory', Id='INSTALLDIR', Name='app')
     dirs = {PurePosixPath('.'): install}
     feature = add(product, 'Feature', Id='Client', Title='vkssh', Level='1')
 
@@ -78,9 +79,10 @@ def author(bundle, work, version):
                 add(comp, 'Shortcut', Id='StartMenu', Directory='ProgramMenuFolder',
                     Name='vkssh', WorkingDirectory='INSTALLDIR', Target='[INSTALLDIR]vkssh.exe',
                     Icon='vkssh.ico')
-    # Remove empty application directories on uninstall. Profiles are elsewhere.
+    # RemoveFolder only removes empty directories. The database and keys in
+    # VksshRoot are not MSI components and must survive uninstall.
     cleanup = component(install, 'cleanup')
-    for directory in dirs.values():
+    for directory in [*dirs.values(), profile]:
         did = directory.get('Id')
         add(cleanup, 'RemoveFolder', Id='Remove' + did, Directory=did, On='uninstall')
     ET.ElementTree(wix).write(work / 'vkssh.wxs', encoding='utf-8', xml_declaration=True)
