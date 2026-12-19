@@ -86,7 +86,7 @@ extension _Palette on _Desk {
     if (Platform.isAndroid) {
       return platform.invokeMethod<String>('readDocument', limit);
     }
-    final path = Platform.isWindows
+    final path = Platform.isWindows || Platform.isMacOS
         ? await platform.invokeMethod<String>('openDocument')
         : await ask(title, '文件路径');
     if (path == null || path.isEmpty) return null;
@@ -98,7 +98,7 @@ extension _Palette on _Desk {
   Future<void> saveDocument(String name, String content) async {
     final path = Platform.isAndroid
         ? '${core.home}/$name'
-        : Platform.isWindows
+        : Platform.isWindows || Platform.isMacOS
         ? await platform.invokeMethod<String>('saveDocument', name)
         : await ask(
             '保存文件',
@@ -107,7 +107,9 @@ extension _Palette on _Desk {
           );
     if (path == null || path.isEmpty) return;
     final file = File(path);
-    if (!Platform.isWindows) await file.create(exclusive: true);
+    if (!Platform.isWindows && !Platform.isMacOS) {
+      await file.create(exclusive: true);
+    }
     try {
       await file.writeAsString(content, flush: true);
       if (Platform.isAndroid) {

@@ -49,7 +49,7 @@ class Engine {
   void Function(J)? event;
   String home = '', staging = '';
   bool get desktopWindow => Platform.isWindows;
-  bool get supportsFolderPicker => Platform.isWindows;
+  bool get supportsFolderPicker => Platform.isWindows || Platform.isMacOS;
   Future<J> open() async {
     lib = Platform.isIOS
         ? DynamicLibrary.process()
