@@ -118,17 +118,15 @@ void main() {
         second['hosts'].first['sudoPassword'],
         first['hosts'].first['sudoPassword'],
       );
-      final file = Directory(
-        '${dir.path}/cloud',
-      ).listSync().whereType<File>().single;
-      expect(
-        file.readAsStringSync(),
-        isNot(contains(first['hosts'].first['sudoPassword'])),
-      );
-      expect(
-        file.readAsStringSync(),
-        isNot(contains(first['hosts'].first['secret'])),
-      );
+      // The service can store data in SQLite and its WAL, or a JSON file.
+      final files = Directory('${dir.path}/cloud').listSync().whereType<File>();
+      expect(files, isNotEmpty);
+      for (final file in files) {
+        // The generated credentials are ASCII. Preserve all bytes in binary files.
+        final content = latin1.decode(file.readAsBytesSync());
+        expect(content, isNot(contains(first['hosts'].first['sudoPassword'])));
+        expect(content, isNot(contains(first['hosts'].first['secret'])));
+      }
     } finally {
       await tester.pumpWidget(const SizedBox());
       await tester.runAsync(() async {
