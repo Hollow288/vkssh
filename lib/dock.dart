@@ -365,7 +365,7 @@ extension _Dock on _Desk {
 
   Widget fileEntryIcon(J f, {Color? color}) {
     if (f['folder'] == true) return ico(L.folder, c: color ?? blue, size: 18);
-    if (f['link'] == true) return ico(L.link, size: 16);
+    if (f['link'] == true) return ico(L.link, size: 16, c: color);
     final ext = (f['name'] as String).split('.').last.toLowerCase();
     final icon = switch (ext) {
       'json' => L.fileJson,
@@ -379,6 +379,9 @@ extension _Dock on _Desk {
 
   Widget directoryRow(Session s, J? f, double width) {
     final header = f == null;
+    final path = s.path;
+    final targeted = !header && s.ft.menuTarget == (false, path, f['name']);
+    final foreground = targeted ? onFileSelection : null;
     final dense = !compact && MediaQuery.sizeOf(context).height <= 795;
     final slim = width < 560;
     final state = s.listing;
@@ -434,7 +437,7 @@ extension _Dock on _Desk {
                   custom ??
                   txt(
                     value,
-                    c: muted,
+                    c: foreground ?? muted,
                     fs: 12,
                     face: key == 'mode' ? font : null,
                   ),
@@ -466,12 +469,17 @@ extension _Dock on _Desk {
                 ? null
                 : Row(
                     children: [
-                      fileEntryIcon(f),
+                      fileEntryIcon(f, color: foreground),
                       space(10),
                       Expanded(
                         child: Tooltip(
                           message: f['name'],
-                          child: txt(f['name'], fs: 12.5),
+                          child: txt(
+                            f['name'],
+                            fs: 12.5,
+                            c: foreground,
+                            bold: targeted,
+                          ),
                         ),
                       ),
                     ],
@@ -515,17 +523,30 @@ extension _Dock on _Desk {
       ),
     );
     if (header) return row;
-    final dest = s.path == '/' ? '/${f['name']}' : '${s.path}/${f['name']}';
-    return InkWell(
-      hoverColor: hoverFill,
-      onTap: () {
-        if (f['folder'] == true) {
-          ls(s, dest, navigate: true);
-        } else {
-          copyText(dest, '已复制文件路径');
-        }
-      },
-      child: row,
+    final dest = joinPath(path, f['name'], false);
+    return fileMenuRegion(
+      s,
+      false,
+      path,
+      f,
+      Material(
+        color: targeted ? blue : Colors.transparent,
+        child: InkWell(
+          hoverColor: hoverFill,
+          onTap: () {
+            if (f['folder'] == true) {
+              ls(s, dest, navigate: true);
+            } else {
+              copyText(dest, '已复制文件路径');
+            }
+          },
+          onDoubleTap:
+              f['folder'] != true && s.ft.allowed(f) && s.ready && s.files
+              ? () => openPreview(s, false, path, f)
+              : null,
+          child: row,
+        ),
+      ),
     );
   }
 

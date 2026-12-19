@@ -19,6 +19,18 @@ function serve(s) {
     if(tree.has(path))return s.status(k,4);
     tree.set(path,null);s.status(k,0);
   });
+  s.on('RENAME',(k,path,dest)=>{
+    if(!Buffer.isBuffer(tree.get(path)) || tree.has(dest))return s.status(k,4);
+    tree.set(dest,tree.get(path));tree.delete(path);s.status(k,0);
+  });
+  s.on('REMOVE',(k,path)=>{
+    if(!Buffer.isBuffer(tree.get(path)))return s.status(k,4);
+    tree.delete(path);s.status(k,0);
+  });
+  s.on('RMDIR',(k,path)=>{
+    if(tree.get(path)!==null || [...tree.keys()].some(p=>p.startsWith(path+'/')))return s.status(k,4);
+    tree.delete(path);s.status(k,0);
+  });
   s.on('OPENDIR',(k,path)=>{
     if(tree.get(path)!==null)return s.status(k,3);
     dir.add(path);s.handle(k,Buffer.from(path));

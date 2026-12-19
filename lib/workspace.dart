@@ -446,6 +446,10 @@ extension _Workspace on _Desk {
     }
     final s = ftp ? replaceTransfer(h) : Session(++sessionId, h!, false);
     if (!ftp) {
+      if (core.staging.isNotEmpty) {
+        s.local = core.staging;
+        unawaited(Directory(core.staging).create(recursive: true));
+      }
       terminals.add(s);
       selectSession(s);
     }

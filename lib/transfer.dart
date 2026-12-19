@@ -19,6 +19,8 @@ class TransferState {
       f['hidden'] == true || (f['name'] as String).startsWith('.');
   final jobs = <TransferJob>[];
   final local = <String>{}, remote = <String>{};
+  // The context menu acts on one row, independently of the batch checkboxes.
+  (bool, String, String)? menuTarget;
   Set<String> selected(bool disk) => disk ? local : remote;
   bool allowed(J f) =>
       f['link'] != true &&
@@ -117,6 +119,194 @@ extension _Transfer on _Desk {
       }
     } catch (e) {
       toast(e);
+    }
+  }
+
+  bool validEntryName(String name, bool disk) {
+    if (name.isEmpty || name == '.' || name == '..') return false;
+    if (name.contains(RegExp(r'[/\\\x00-\x1f]'))) return false;
+    if (disk && Platform.isWindows) {
+      if (name.contains(':') || name.endsWith('.') || name.endsWith(' ')) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> renameEntry(Session s, bool disk, String path, J f) async {
+    if (!s.ft.allowed(f) || s.transferring) return;
+    final oldName = f['name'] as String;
+    final value = await ask('重命名', '文件名', initial: oldName);
+    if (!mounted || !sessions.contains(s) || value == null) return;
+    final newName = value.trim();
+    if (newName == oldName) return;
+    if (!validEntryName(newName, disk)) {
+      toast('文件名无效');
+      return;
+    }
+    final oldPath = joinPath(path, oldName, disk);
+    final newPath = joinPath(path, newName, disk);
+    try {
+      if (disk) {
+        if (await FileSystemEntity.type(newPath, followLinks: false) !=
+                FileSystemEntityType.notFound &&
+            !await FileSystemEntity.identical(oldPath, newPath)) {
+          toast('已存在同名文件或目录');
+          return;
+        }
+        if (f['folder'] == true) {
+          await Directory(oldPath).rename(newPath);
+        } else {
+          await File(oldPath).rename(newPath);
+        }
+        await loadLocal(s, path);
+      } else {
+        if (!s.ready || !s.files || s.path != path) return;
+        await rpc(s, 'rename', {'path': oldPath, 'newPath': newPath});
+        await ls(s, path);
+      }
+    } catch (e) {
+      toast(e);
+    }
+  }
+
+  Future<void> deleteEntry(Session s, bool disk, String path, J f) async {
+    if (!s.ft.allowed(f) || s.transferring) return;
+    final name = f['name'] as String;
+    final folder = f['folder'] == true;
+    final ok = await confirm(
+      folder ? '删除目录' : '删除文件',
+      folder ? '确定删除目录“$name”及其全部内容吗？' : '确定删除文件“$name”吗？',
+      yes: '删除',
+    );
+    if (!ok || !mounted || !sessions.contains(s)) return;
+    final file = joinPath(path, name, disk);
+    try {
+      if (disk) {
+        if (folder) {
+          await Directory(file).delete(recursive: true);
+        } else {
+          await File(file).delete();
+        }
+        await loadLocal(s, path);
+      } else {
+        if (!s.ready || !s.files || s.path != path) return;
+        await rpc(s, 'remove', {'path': file, 'folder': folder});
+        await ls(s, path);
+      }
+    } catch (e) {
+      toast(e);
+    }
+  }
+
+  Color get onFileSelection =>
+      ThemeData.estimateBrightnessForColor(blue) == Brightness.dark
+      ? Colors.white
+      : Colors.black87;
+
+  Widget fileMenuRegion(Session s, bool disk, String path, J f, Widget child) =>
+      Builder(
+        builder: (rowContext) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapUp: (tap) =>
+              showEntryMenu(rowContext, s, disk, path, f, tap.globalPosition),
+          child: child,
+        ),
+      );
+
+  Future<void> showEntryMenu(
+    BuildContext rowContext,
+    Session s,
+    bool disk,
+    String path,
+    J f,
+    Offset position,
+  ) async {
+    if (s.ft.menuTarget != null) return;
+    final available =
+        s.ft.allowed(f) &&
+        (disk ? s.local == path : s.ready && s.files && s.path == path);
+    final writable = available && !s.transferring;
+    final height = compact ? 40.0 : 32.0;
+    PopupMenuItem<String> item(String value, String label, bool enabled) =>
+        PopupMenuItem<String>(
+          value: value,
+          enabled: enabled,
+          height: height,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: txt(
+            label,
+            c: !enabled
+                ? muted.withValues(alpha: .55)
+                : value == 'delete'
+                ? red
+                : ink,
+            weight: FontWeight.w500,
+          ),
+        );
+    final items = [
+      if (f['folder'] != true) ...[
+        item('view', '查看', available),
+        item('edit', '编辑', writable),
+      ],
+      item('transfer', disk ? '上传' : '下载', available && canTransfer(s)),
+      item('rename', '重命名', writable),
+      item('delete', '删除', writable),
+    ];
+
+    // Keep the filename visible, including in the short dock below the shell.
+    final overlay =
+        Navigator.of(rowContext).overlay!.context.findRenderObject()
+            as RenderBox;
+    final row = rowContext.findRenderObject() as RenderBox;
+    final top = row.localToGlobal(Offset.zero, ancestor: overlay).dy;
+    final below = top + row.size.height + 2;
+    final menuHeight = height * items.length + 8;
+    final above = top - menuHeight - 2;
+    final y = below + menuHeight + 8 > overlay.size.height && above >= 8
+        ? above
+        : below;
+    final anchor = Offset(overlay.globalToLocal(position).dx, y);
+    s.ft.menuTarget = (disk, path, f['name'] as String);
+    refresh();
+    final String? value;
+    try {
+      // Capture the file pane's theme so InkWell uses its light/dark hover color.
+      value = await showMenu<String>(
+        context: rowContext,
+        position: RelativeRect.fromSize(anchor & Size.zero, overlay.size),
+        constraints: const BoxConstraints.tightFor(width: 136),
+        menuPadding: const EdgeInsets.all(4),
+        color: paper,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.black.withValues(alpha: dark ? .55 : .25),
+        elevation: 7,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(9),
+          side: BorderSide(color: line.withValues(alpha: .7)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        popUpAnimationStyle: AnimationStyle.noAnimation,
+        items: items,
+      );
+    } finally {
+      s.ft.menuTarget = null;
+      refresh();
+    }
+    if (!mounted || active != s || (disk ? s.local : s.path) != path) {
+      return;
+    }
+    switch (value) {
+      case 'view':
+        await openPreview(s, disk, path, f);
+      case 'edit':
+        await openEditor(s, disk, path, f);
+      case 'transfer':
+        await sendFiles(s, disk, [f]);
+      case 'rename':
+        await renameEntry(s, disk, path, f);
+      case 'delete':
+        await deleteEntry(s, disk, path, f);
     }
   }
 

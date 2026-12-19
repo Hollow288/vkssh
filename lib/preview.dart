@@ -35,6 +35,143 @@ Future<ui_image.Image> _decodePreview(Uint8List data) async {
 }
 
 extension _FilePreview on _Desk {
+  Future<String> editableContent(Session s, bool disk, String file) async {
+    late final Uint8List data;
+    if (disk) {
+      if (localAttributes(file) & 0x400 != 0 ||
+          await FileSystemEntity.type(file, followLinks: false) !=
+              FileSystemEntityType.file) {
+        throw '仅支持编辑普通文件';
+      }
+      final handle = await File(file).open();
+      try {
+        data = await handle.read(_previewLimit + 1);
+      } finally {
+        await handle.close();
+      }
+    } else {
+      if (!s.ready || !s.files) throw '连接已关闭';
+      final encoded = await rpc(s, 'preview', {'path': file, 'picture': false});
+      data = base64Decode(encoded);
+    }
+    if (data.length > _previewLimit) throw '文件超过 64 KB';
+    try {
+      final text = utf8.decode(data);
+      if (text.contains('\x00')) throw '二进制文件不可编辑';
+      return text;
+    } on FormatException {
+      throw '文件不是 UTF-8 文本';
+    }
+  }
+
+  Future<void> openEditor(Session s, bool disk, String path, J f) async {
+    if (f['folder'] == true || !s.ft.allowed(f) || s.transferring) return;
+    final name = f['name'] as String;
+    final file = joinPath(path, name, disk);
+    final content = editableContent(s, disk, file);
+    String? draftText;
+    final text = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: surface,
+        shape: const RoundedRectangleBorder(borderRadius: radius),
+        insetPadding: EdgeInsets.all(compact ? 12 : 32),
+        title: Row(
+          children: [
+            ico(L.pencil, c: green),
+            gap,
+            Expanded(
+              child: Tooltip(message: file, child: txt(name, bold: true)),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 760,
+          height: math.min(560, MediaQuery.sizeOf(context).height * .72),
+          child: FutureBuilder<String>(
+            future: content,
+            builder: (_, snapshot) {
+              if (snapshot.hasError) {
+                return Center(child: txt(snapshot.error, c: red, lines: 4));
+              }
+              if (!snapshot.hasData) {
+                return Center(
+                  child: SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(
+                      color: green,
+                      strokeWidth: 2,
+                    ),
+                  ),
+                );
+              }
+              draftText ??= snapshot.data;
+              return TextFormField(
+                initialValue: draftText,
+                onChanged: (value) => draftText = value,
+                autofocus: true,
+                expands: true,
+                maxLines: null,
+                minLines: null,
+                textAlignVertical: TextAlignVertical.top,
+                style: style(face: font, fs: compact ? 12 : 13),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: black.withValues(alpha: dark ? .35 : .04),
+                  border: OutlineInputBorder(
+                    borderSide: BorderSide(color: line),
+                    borderRadius: radius,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderSide: BorderSide(color: line),
+                    borderRadius: radius,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderSide: BorderSide(color: green),
+                    borderRadius: radius,
+                  ),
+                  contentPadding: const EdgeInsets.all(12),
+                ),
+              );
+            },
+          ),
+        ),
+        actions: [
+          btn(L.x, '取消', () => Navigator.pop(ctx), text: true),
+          btn(
+            L.check,
+            '保存',
+            () {
+              if (draftText != null) Navigator.pop(ctx, draftText);
+            },
+            text: true,
+            primary: true,
+          ),
+        ],
+      ),
+    );
+    if (text == null || !mounted || !sessions.contains(s)) {
+      return;
+    }
+    final data = Uint8List.fromList(utf8.encode(text));
+    if (data.length > _previewLimit) {
+      toast('文件超过 64 KB');
+      return;
+    }
+    try {
+      if (disk) {
+        await File(file).writeAsBytes(data, flush: true);
+        await loadLocal(s, path);
+      } else {
+        if (!s.ready || !s.files || s.path != path) return;
+        await rpc(s, 'writeFile', {'path': file, 'data': base64Encode(data)});
+        await ls(s, path);
+      }
+    } catch (e) {
+      toast(e);
+    }
+  }
+
   Future<Object> previewContent(Session s, bool disk, String file) async {
     final picture = RegExp(
       r'\.(png|jpe?g|webp|gif)$',

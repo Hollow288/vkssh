@@ -101,6 +101,8 @@ extension _TransferPane on _Desk {
           final head = f == null;
           final name = head ? '名称' : f['name'] as String;
           final folder = !head && f['folder'] == true;
+          final targeted = !head && t.menuTarget == (disk, path, name);
+          final foreground = targeted ? onFileSelection : null;
           final faint = !head && t.hidden(f);
           final dim = tone(
             'weak',
@@ -134,12 +136,17 @@ extension _TransferPane on _Desk {
             }
           }
 
-          Widget label(String value) =>
-              txt(value, c: faint ? dim : muted, fs: head ? 11.5 : 12);
+          Widget label(String value) => txt(
+            value,
+            c: foreground ?? (faint ? dim : muted),
+            fs: head ? 11.5 : 12,
+          );
           final timestamp = f?['time'];
           final row = Material(
             color: head
                 ? surface
+                : targeted
+                ? blue
                 : checked
                 ? activeBg
                 : Colors.transparent,
@@ -166,23 +173,29 @@ extension _TransferPane on _Desk {
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(2),
                                 color: checked || partial
-                                    ? green
+                                    ? foreground ?? green
                                     : head && !checkable
                                     ? bg
                                     : null,
                                 border: Border.all(
-                                  color: checked || partial
-                                      ? green
-                                      : muted.withValues(
-                                          alpha: checkable ? .65 : .27,
-                                        ),
+                                  color:
+                                      foreground ??
+                                      (checked || partial
+                                          ? green
+                                          : muted.withValues(
+                                              alpha: checkable ? .65 : .27,
+                                            )),
                                 ),
                               ),
                               child: checked || partial
                                   ? ico(
                                       partial ? L.minus : L.check,
                                       size: 12,
-                                      c: dark ? black : Colors.white,
+                                      c: targeted
+                                          ? blue
+                                          : dark
+                                          ? black
+                                          : Colors.white,
                                     )
                                   : null,
                             ),
@@ -206,7 +219,8 @@ extension _TransferPane on _Desk {
                                     children: [
                                       fileEntryIcon(
                                         f,
-                                        color: faint ? dim : null,
+                                        color:
+                                            foreground ?? (faint ? dim : null),
                                       ),
                                       gap,
                                       Expanded(
@@ -214,7 +228,10 @@ extension _TransferPane on _Desk {
                                           message: name,
                                           child: txt(
                                             name,
-                                            c: faint ? dim : ink,
+                                            c:
+                                                foreground ??
+                                                (faint ? dim : ink),
+                                            bold: targeted,
                                             fs: compact ? 12 : 13,
                                           ),
                                         ),
@@ -253,22 +270,14 @@ extension _TransferPane on _Desk {
                       ),
                     ),
                   ),
-                  SizedBox(
-                    width: 30,
-                    child: head || !s.ready || !checkable
-                        ? null
-                        : tool(
-                            disk ? L.upload : L.download,
-                            '$action $name',
-                            ready ? () => sendFiles(s, disk, [f]) : null,
-                            sz: 15,
-                          ),
-                  ),
                 ],
               ),
             ),
           );
-          if (head || !checkable || !ready) return row;
+          if (head) return row;
+          if (!checkable || !ready) {
+            return fileMenuRegion(s, disk, path, f, row);
+          }
           final data = (
             session: s.id,
             local: disk,
@@ -287,7 +296,7 @@ extension _TransferPane on _Desk {
               ),
             ),
           );
-          return compact
+          final draggable = compact
               ? LongPressDraggable<_DraggedFiles>(
                   data: data,
                   feedback: feedback,
@@ -298,6 +307,7 @@ extension _TransferPane on _Desk {
                   feedback: feedback,
                   child: row,
                 );
+          return fileMenuRegion(s, disk, path, f, draggable);
         }
 
         final title = disk ? (staged ? '本地暂存' : '本地文件') : s.title;

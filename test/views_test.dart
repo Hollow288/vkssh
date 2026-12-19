@@ -927,7 +927,14 @@ void main() {
         );
         await tester.pump();
       }
-      await tap(find.byTooltip('上传 sample.txt'));
+      expect(find.byTooltip('上传 sample.txt'), findsNothing);
+      await tester.tap(
+        find.text('sample.txt'),
+        kind: ui.PointerDeviceKind.mouse,
+        buttons: kSecondaryButton,
+      );
+      await tester.pumpAndSettle();
+      await tap(find.widgetWithText(PopupMenuItem<String>, '上传'));
       await tap(home);
       await tap(find.byTooltip('SFTP 连接').last);
       expect(engine.events, ['connect-$first']);
@@ -1221,6 +1228,35 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      Future<void> checkFileMenu(Finder file, String label) async {
+        final row = find
+            .ancestor(of: file, matching: find.byType(Material))
+            .first;
+        final original = tester.widget<Material>(row).color;
+        final mouse = await tester.createGesture(
+          kind: ui.PointerDeviceKind.mouse,
+          buttons: kSecondaryButton,
+        );
+        final location = tester.getCenter(file);
+        await mouse.addPointer(location: location);
+        await mouse.down(location);
+        await mouse.up();
+        await tester.pumpAndSettle();
+        expect(tester.widget<Material>(row).color, isNot(original));
+        final items = find.byType(PopupMenuItem<String>, skipOffstage: false);
+        expect(items, findsNWidgets(5));
+        expect(tester.getSize(items.first).height, lessThanOrEqualTo(34));
+        final rename = find.widgetWithText(PopupMenuItem<String>, '重命名');
+        await mouse.moveTo(tester.getCenter(rename));
+        await tester.pumpAndSettle();
+        await shot(label);
+        await mouse.removePointer();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(items, findsNothing);
+        expect(tester.widget<Material>(row).color, original);
+      }
+
       final firstCard = find.byKey(
         ValueKey("record-${profile['hosts'][0]['id']}"),
       );
@@ -1483,6 +1519,13 @@ void main() {
         await tester.pumpAndSettle();
         await tap(file);
         expect(engine.previews, isEmpty);
+        if (size.width > 1100) {
+          for (final action in ['查看', '下载', '重命名', '删除']) {
+            expect(find.byTooltip('$action README.md'), findsNothing);
+          }
+          await checkFileMenu(file, 'sftp-file-menu');
+          expect(find.textContaining('已选 1'), findsOneWidget);
+        }
         await doubleTap(file);
         expect(engine.previews, ['/root/README.md']);
         expect(find.textContaining('Deployment notes'), findsOneWidget);
@@ -1542,6 +1585,21 @@ void main() {
       }
       await tester.pump();
       await shot('terminal');
+      if (size.width > 1100) {
+        final file = find.text('README.md');
+        await tester.ensureVisible(file);
+        await tester.pumpAndSettle();
+        await checkFileMenu(file, 'ssh-file-menu');
+        await tester.tap(file);
+        await tester.pump(const Duration(milliseconds: 90));
+        await tester.tap(file);
+        await tester.pumpAndSettle();
+        expect(engine.previews.last, '/home/hollow/src/README.md');
+        expect(find.textContaining('已复制文件路径'), findsNothing);
+        await tap(find.byTooltip('关闭预览'));
+        await tester.ensureVisible(find.text('config'));
+        await tester.pumpAndSettle();
+      }
       if (size.width == 320 || size.width == 390) {
         await tap(find.text('src'));
         tester.view.viewInsets = const FakeViewPadding(bottom: 265);

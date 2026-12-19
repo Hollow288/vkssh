@@ -95,5 +95,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
   assert base64.b64decode(wait(id=16)['data'])==(target/'large').read_bytes()[:65537]
   send('list',id=17,sid=sid,path='/unavailable')
   assert '无权读取' in wait(id=17,failed=True)['error']
+  send('rename',id=18,sid=sid,path='/root/subtree/large',newPath='/root/subtree/renamed')
+  wait(id=18)
+  send('remove',id=19,sid=sid,path='/root/subtree/renamed',folder=False)
+  wait(id=19)
+  send('remove',id=20,sid=sid,path='/root/subtree',folder=True)
+  wait(id=20)
+  send('list',id=21,sid=sid,path='/root')
+  assert {r['name'] for r in wait(id=21)['data']}=={'notes','readme.txt'}
   send('close',sid=sid)
  print('Server policy, prompt, cancellation, preview and recursive SFTP OK')

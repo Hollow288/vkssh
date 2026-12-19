@@ -143,6 +143,55 @@ async fn copy_tree(s: &SftpSession, upload: bool, path: &str, disk: &Path) -> Re
     }
     Ok(json!({"bytes":bytes,"skipped":skipped}))
 }
+
+async fn remove_remote_tree(s: &SftpSession, path: &str, folder: bool) -> Result<()> {
+    ensure!(
+        !matches!(path.rsplit('/').next(), None | Some("" | "." | "..")),
+        "不能删除根目录或相对目录"
+    );
+    if !folder {
+        ensure!(
+            s.symlink_metadata(path).await?.is_regular(),
+            "远程文件已改变"
+        );
+        s.remove_file(path).await?;
+        return Ok(());
+    }
+    let mut pending = vec![(path.to_owned(), 0usize)];
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut entries = 0usize;
+    while let Some((dir, depth)) = pending.pop() {
+        ensure!(depth <= 64, "目录超过 64 层，已停止删除");
+        ensure!(s.symlink_metadata(&dir).await?.is_dir(), "远程目录已改变");
+        for item in s.read_dir(&dir).await? {
+            let name = item.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            ensure!(valid_name(&name), "目录中存在不支持的名称，已停止删除");
+            entries += 1;
+            ensure!(entries <= 50000, "目录超过 50000 项，已停止删除");
+            let child = format!("{dir}/{name}");
+            let attrs = item.metadata();
+            if attrs.is_dir() && !attrs.is_symlink() {
+                pending.push((child, depth + 1));
+            } else {
+                files.push(child);
+            }
+        }
+        // Record parents before their children, then remove in reverse order.
+        dirs.push(dir);
+    }
+    for file in files {
+        s.remove_file(&file).await?;
+    }
+    while let Some(dir) = dirs.pop() {
+        s.remove_dir(&dir).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn file_op(s: &SftpSession, m: &Value) -> Result<Value> {
     let p = strval(m, "path");
     ensure!(p.starts_with('/') && !p.contains('\0'), "无效文件路径");
@@ -175,6 +224,26 @@ pub(super) async fn file_op(s: &SftpSession, m: &Value) -> Result<Value> {
             s.create_dir(p).await?;
             Ok(json!(true))
         }
+        "rename" => {
+            let new_path = strval(m, "newPath");
+            ensure!(
+                new_path.starts_with('/') && !new_path.contains('\0'),
+                "无效目标路径"
+            );
+            let old_name = p.rsplit('/').next().unwrap_or("");
+            let new_name = new_path.rsplit('/').next().unwrap_or("");
+            ensure!(
+                valid_name(old_name) && valid_name(new_name),
+                "不支持此文件名"
+            );
+            ensure!(p != new_path, "文件名未改变");
+            s.rename(p, new_path).await?;
+            Ok(json!(true))
+        }
+        "remove" => {
+            remove_remote_tree(s, p, m["folder"] == true).await?;
+            Ok(json!(true))
+        }
         "preview" => {
             ensure!(
                 s.symlink_metadata(p).await?.is_regular(),
@@ -192,6 +261,20 @@ pub(super) async fn file_op(s: &SftpSession, m: &Value) -> Result<Value> {
                 .read_to_end(&mut data)
                 .await?;
             Ok(json!(B64.encode(data)))
+        }
+        "writeFile" => {
+            ensure!(
+                s.symlink_metadata(p).await?.is_regular(),
+                "仅支持编辑普通文件"
+            );
+            let data = B64.decode(strval(m, "data")).context("编辑内容编码无效")?;
+            ensure!(data.len() <= 65536, "文件超过 64 KB");
+            let mut remote = s
+                .open_with_flags(p, OpenFlags::WRITE | OpenFlags::TRUNCATE)
+                .await?;
+            remote.write_all(&data).await?;
+            remote.shutdown().await?;
+            Ok(json!(data.len()))
         }
         op @ ("upload" | "download") => {
             let local = Path::new(strval(m, "local"));

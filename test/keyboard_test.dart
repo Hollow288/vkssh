@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -45,24 +46,34 @@ void main() {
       expect(check(), isTrue);
     }
 
-    Future<void> tool(String label) async {
-      final f = find.byTooltip(label);
-      await waitFor(() {
-        final button = find.descendant(
-          of: f,
-          matching: find.byType(TextButton),
-        );
-        return button.evaluate().isNotEmpty &&
-            tester.widget<TextButton>(button).onPressed != null;
-      });
-      await tester.tap(f);
-      await tester.pump();
+    bool queueIdle() {
+      final button = find.descendant(
+        of: find.byTooltip('清空记录'),
+        matching: find.byType(TextButton),
+      );
+      return button.evaluate().isNotEmpty &&
+          tester.widget<TextButton>(button).onPressed != null;
     }
 
     Future<void> tap(Finder f) async {
       await tester.tap(f.first);
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
+    }
+
+    Future<void> fileAction(Finder row, String action) async {
+      final mouse = await tester.startGesture(
+        tester.getCenter(row),
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryButton,
+      );
+      await mouse.up();
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+      final option = find.widgetWithText(PopupMenuItem<String>, action);
+      expect(tester.widget<PopupMenuItem<String>>(option).enabled, isTrue);
+      await tester.tap(option);
+      await tester.pump();
     }
 
     try {
@@ -117,6 +128,22 @@ void main() {
         await tester.pump();
       }
       await waitFor(() => screen().contains('received=pwd -P!'));
+      await tap(find.text('文件'));
+      await waitFor(() => find.text('demo').evaluate().isNotEmpty);
+      await fileAction(find.text('demo'), '编辑');
+      final editor = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await waitFor(() => editor.evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      await tester.enterText(editor, 'fixture edit');
+      await tap(find.text('保存'));
+      await waitFor(() => core.requests.isEmpty);
+      await fileAction(find.text('demo'), '查看');
+      await waitFor(() => find.text('fixture edit').evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      await tap(find.byTooltip('关闭预览'));
 
       // The loopback SFTP stub appends each write to the same test stream.
       // Selecting two files must send them sequentially without losing bytes.
@@ -134,8 +161,12 @@ void main() {
       expect(find.textContaining('已选 2'), findsOneWidget);
       await tap(find.text('上传'));
       await waitFor(() => find.text('已完成').evaluate().length == 2);
-      await tool('下载 demo');
+      // The directory refresh finishes after all job statuses are updated.
+      await waitFor(queueIdle);
+      final remoteDemo = find.byTooltip('选择 demo').last;
+      await fileAction(remoteDemo, '下载');
       await waitFor(() => find.text('已完成').evaluate().length == 3);
+      await waitFor(queueIdle);
       await waitFor(() => find.text('demo').evaluate().length >= 3);
       await tester.runAsync(() async {
         expect(
@@ -143,9 +174,10 @@ void main() {
           'firstsecond',
         );
       });
-      await tool('下载 demo');
+      await fileAction(remoteDemo, '下载');
       await waitFor(() => find.text('失败').evaluate().isNotEmpty);
-      await tool('清空记录');
+      await waitFor(queueIdle);
+      await tap(find.byTooltip('清空记录'));
       expect(find.text('暂无传输记录'), findsOneWidget);
 
       await tester.runAsync(() async {
