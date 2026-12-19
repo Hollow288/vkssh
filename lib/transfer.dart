@@ -266,7 +266,22 @@ extension _Transfer on _Desk {
     final y = below + menuHeight + 8 > overlay.size.height && above >= 8
         ? above
         : below;
-    final anchor = Offset(overlay.globalToLocal(position).dx, y);
+    final localPosition = overlay.globalToLocal(position);
+    // showMenu normally chooses the side with more free space. For a file row
+    // in the right pane that puts the menu to the left of the pointer, which
+    // feels backwards for a context menu. Give it a tiny rectangle whose left
+    // side is at the pointer so it always grows to the right. Flutter still
+    // keeps it inside the overlay when the pointer is close to the edge.
+    const menuWidth = 136.0;
+    final menuX = (localPosition.dx + 4)
+        .clamp(8.0, math.max(8.0, overlay.size.width - menuWidth - 8))
+        .toDouble();
+    final anchor = RelativeRect.fromLTRB(
+      menuX,
+      y,
+      menuX + 1,
+      math.max(0.0, overlay.size.height - y),
+    );
     s.ft.menuTarget = (disk, path, f['name'] as String);
     refresh();
     final String? value;
@@ -274,8 +289,8 @@ extension _Transfer on _Desk {
       // Capture the file pane's theme so InkWell uses its light/dark hover color.
       value = await showMenu<String>(
         context: rowContext,
-        position: RelativeRect.fromSize(anchor & Size.zero, overlay.size),
-        constraints: const BoxConstraints.tightFor(width: 136),
+        position: anchor,
+        constraints: const BoxConstraints.tightFor(width: menuWidth),
         menuPadding: const EdgeInsets.all(4),
         color: paper,
         surfaceTintColor: Colors.transparent,

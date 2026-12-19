@@ -1245,6 +1245,8 @@ void main() {
         expect(tester.widget<Material>(row).color, isNot(original));
         final items = find.byType(PopupMenuItem<String>, skipOffstage: false);
         expect(items, findsNWidgets(5));
+        // Context menus open to the right of the pointer when there is room.
+        expect(tester.getRect(items.first).left, greaterThan(location.dx));
         expect(tester.getSize(items.first).height, lessThanOrEqualTo(34));
         final rename = find.widgetWithText(PopupMenuItem<String>, '重命名');
         await mouse.moveTo(tester.getCenter(rename));
