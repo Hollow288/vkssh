@@ -89,9 +89,13 @@ def author(bundle, work, version):
 
 
 def build(bundle):
-    version = re.fullmatch(r'vkssh-Windows-x64-(\d+\.\d+\.\d+)-test', bundle.stem).group(1)
+    match = re.fullmatch(r'vkssh-Windows-x64-(\d+\.\d+\.\d+)(?:-[A-Za-z0-9._-]+)?', bundle.stem)
+    if not match:
+        raise ValueError(f'Unexpected bundle name: {bundle.name}')
+    version = match.group(1)
     tools = Path(os.environ['WIX_BIN']).resolve()
     dest = bundle.with_suffix('.msi')
+    (ROOT / 'build').mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='installer-') as tmp:
         work = Path(tmp)
         author(bundle, work, version)

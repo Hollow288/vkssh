@@ -1,0 +1,390 @@
+name: Build, test, and release vkssh
+
+on:
+  push:
+    branches: ['main']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.3'
+
+jobs:
+  windows:
+    name: Windows x64 (Test, ZIP & MSI)
+    runs-on: windows-2022
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install loopback test dependencies
+        shell: pwsh
+        working-directory: tests
+        run: npm install --no-audit --no-fund
+
+      - name: Test and build Rust core
+        shell: pwsh
+        run: |
+          cargo test --manifest-path core/Cargo.toml
+          cargo build --manifest-path core/Cargo.toml --release
+
+      - name: Analyze, loopback-test, and run Flutter tests
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          node tests/loopback.cjs core/target/release/deskcore.dll
+          $env:DESK_TEST_DLL = "$PWD\core\target\release\deskcore.dll"
+          flutter test test/views_test.dart test/keyboard_test.dart
+
+      - name: Build Windows Release bundle
+        shell: pwsh
+        run: flutter build windows --release --no-tree-shake-icons
+
+      - name: Resolve release label
+        id: meta
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $label = $env:GITHUB_REF_NAME -replace '^v', ''
+          } else {
+            $pub = Get-Content pubspec.yaml -Raw
+            if ($pub -match '(?m)^version:\s*(\d+\.\d+\.\d+)') {
+              $base = $Matches[1]
+            } else {
+              throw 'Failed to read version from pubspec.yaml'
+            }
+            $short = $env:GITHUB_SHA.Substring(0, 7)
+            $label = "$base-sha.$short"
+          }
+          "label=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Package Windows portable ZIP and MSI installer
+        shell: pwsh
+        env:
+          LABEL: ${{ steps.meta.outputs.label }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wixBin = if ($env:WIX) { Join-Path $env:WIX 'bin' } else { '' }
+          if (-not $wixBin -or -not (Test-Path (Join-Path $wixBin 'candle.exe'))) {
+            choco install wixtoolset --version=3.14.1.8722 -y --no-progress
+            $wixBin = 'C:\Program Files (x86)\WiX Toolset v3.14\bin'
+          }
+          if (-not (Test-Path (Join-Path $wixBin 'candle.exe'))) {
+            throw "WiX 3.14 candle.exe not found at $wixBin"
+          }
+          $env:WIX_BIN = $wixBin
+
+          @'
+          import os, sys, zipfile
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          from distribution import distribution_core
+
+          label = os.environ['LABEL']
+          stem = f'vkssh-Windows-x64-{label}'
+          release_dir = Path('build/windows/x64/runner/Release')
+          out_dir = Path('dist')
+          out_dir.mkdir(parents=True, exist_ok=True)
+          core_copy = Path('build/deskcore-dist.dll')
+          distribution_core(Path('core/target/release/deskcore.dll'), core_copy)
+
+          docs = [
+              'LICENSE', 'THIRD_PARTY.txt', 'theme-example.json',
+              'assets/Inter-LICENSE.txt', 'assets/FiraCode-LICENSE.txt',
+              'assets/JetBrainsMono-LICENSE.txt',
+          ]
+          zip_path = out_dir / f'{stem}.zip'
+          with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+              for doc in docs:
+                  z.write(Path(doc), f'{stem}/{doc}')
+              z.write(core_copy, f'{stem}/deskcore.dll')
+              for name in ('vkssh.exe', 'flutter_windows.dll'):
+                  z.write(release_dir / name, f'{stem}/{name}')
+              for p in sorted((release_dir / 'data').rglob('*')):
+                  if p.is_file():
+                      z.write(p, f'{stem}/{p.relative_to(release_dir).as_posix()}')
+          assert zipfile.ZipFile(zip_path).testzip() is None
+          print(zip_path, zip_path.stat().st_size)
+          '@ | python -
+
+          $zipPath = "dist\vkssh-Windows-x64-$env:LABEL.zip"
+          python scripts/installer.py $zipPath
+
+          $msiPath = "dist\vkssh-Windows-x64-$env:LABEL.msi"
+          $lines = foreach ($f in @($zipPath, $msiPath)) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLowerInvariant()
+            "$h  $(Split-Path -Leaf $f)"
+          }
+          [System.IO.File]::WriteAllText("$PWD\dist\SHA256-windows.txt", ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            dist/vkssh-Windows-x64-${{ steps.meta.outputs.label }}.zip
+            dist/vkssh-Windows-x64-${{ steps.meta.outputs.label }}.msi
+            dist/SHA256-windows.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Android arm64 (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Resolve release label
+        id: meta
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            label="${GITHUB_REF_NAME#v}"
+          else
+            base=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml | head -n 1)
+            label="${base}-sha.${GITHUB_SHA:0:7}"
+          fi
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+
+      - name: Cross-compile Rust core for Android arm64
+        run: |
+          set -euo pipefail
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$ANDROID_HOME/ndk/$(ls -1 "$ANDROID_HOME/ndk" | sort -V | tail -n 1)"
+          fi
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
+
+          cargo build --manifest-path core/Cargo.toml --release --target aarch64-linux-android
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          python3 -c "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); from distribution import distribution_core; distribution_core(Path('core/target/aarch64-linux-android/release/libdeskcore.so'), Path('android/app/src/main/jniLibs/arm64-v8a/libdeskcore.so'))"
+
+      - name: Configure optional Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.jks
+            cat > android/key.properties <<EOF
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=release.jks
+          EOF
+            echo "Configured Android release signing."
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret set; falling back to debug signing."
+          fi
+
+      - name: Build Android arm64 APK
+        env:
+          LABEL: ${{ steps.meta.outputs.label }}
+        run: |
+          set -euo pipefail
+          # Flutter creates local.properties and restores the wrapper on a clean checkout.
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons
+
+          mkdir -p dist
+          apk="dist/vkssh-Android-arm64-${LABEL}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+          unzip -t "$apk" lib/arm64-v8a/libdeskcore.so
+          (cd dist && sha256sum "vkssh-Android-arm64-${LABEL}.apk" > SHA256-android.txt)
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64
+          path: |
+            dist/vkssh-Android-arm64-${{ steps.meta.outputs.label }}.apk
+            dist/SHA256-android.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS Universal (DMG)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Resolve release label
+        id: meta
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            label="${GITHUB_REF_NAME#v}"
+          else
+            base=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml | head -n 1)
+            label="${base}-sha.${GITHUB_SHA:0:7}"
+          fi
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+
+      - name: Test and build universal Rust core
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '12.0'
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path core/Cargo.toml
+          cargo build --manifest-path core/Cargo.toml --release --target aarch64-apple-darwin
+          cargo build --manifest-path core/Cargo.toml --release --target x86_64-apple-darwin
+          mkdir -p build
+          lipo -create \
+            core/target/aarch64-apple-darwin/release/libdeskcore.dylib \
+            core/target/x86_64-apple-darwin/release/libdeskcore.dylib \
+            -output build/libdeskcore.dylib
+          install_name_tool -id @rpath/libdeskcore.dylib build/libdeskcore.dylib
+          lipo -info build/libdeskcore.dylib
+
+      - name: Build macOS app and package DMG
+        env:
+          LABEL: ${{ steps.meta.outputs.label }}
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter build macos --release --no-tree-shake-icons
+
+          APP="build/macos/Build/Products/Release/vkssh.app"
+          mkdir -p "$APP/Contents/Frameworks"
+          cp build/libdeskcore.dylib "$APP/Contents/Frameworks/libdeskcore.dylib"
+          codesign --force --deep --sign - "$APP"
+
+          rm -rf build/dmg dist
+          mkdir -p build/dmg dist
+          cp -R "$APP" build/dmg/vkssh.app
+          ln -s /Applications build/dmg/Applications
+          dmg="dist/vkssh-macOS-universal-${LABEL}.dmg"
+          hdiutil create -volname "vkssh" -srcfolder build/dmg -ov -format UDZO "$dmg"
+          (cd dist && shasum -a 256 "vkssh-macOS-universal-${LABEL}.dmg" > SHA256-macos.txt)
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: |
+            dist/vkssh-macOS-universal-${{ steps.meta.outputs.label }}.dmg
+            dist/SHA256-macos.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, android, macos]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Verify checksums and publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd release
+          version="${TAG#v}"
+          sums="vkssh-${version}-SHA256.txt"
+          cat SHA256-windows.txt SHA256-android.txt SHA256-macos.txt | sort -k2 > "$sums"
+          rm -f SHA256-windows.txt SHA256-android.txt SHA256-macos.txt
+          sha256sum --check "$sums"
+
+          files=(vkssh-Windows-x64-*.zip vkssh-Windows-x64-*.msi vkssh-Android-arm64-*.apk vkssh-macOS-universal-*.dmg "$sums")
+          prerelease_flag=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "vkssh $TAG" \
+              --generate-notes \
+              "${prerelease_flag[@]}"
+          fi
+
+          {
+            echo "### Published vkssh $TAG"
+            echo ""
+            echo '```text'
+            cat "$sums"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
