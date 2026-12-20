@@ -20,7 +20,7 @@ def run(*a):
  if cmd[0] in ('java','javac','keytool'):cmd[0]=str(Path(os.environ['JAVA_HOME'])/'bin'/(cmd[0]+'.exe'))
  subprocess.run(cmd,check=True)
 def compile_java():
- manifest=(app/'AndroidManifest.xml').read_text(encoding="utf-8-sig").replace('<manifest ', '<manifest package="dev.sshdesk.ssh_desk" android:versionCode="14" android:versionName="0.5.9" ').replace('android:name="${applicationName}"','android:extractNativeLibs="false"')
+ manifest=(app/'AndroidManifest.xml').read_text(encoding="utf-8-sig").replace('<manifest ', '<manifest package="dev.sshdesk.ssh_desk" android:versionCode="15" android:versionName="0.5.10" ').replace('android:name="${applicationName}"','android:extractNativeLibs="false"')
  (temp/'AndroidManifest.xml').write_text(manifest,encoding='utf-8')
  compiled=[];pkgs=[]
  for aar in jars.glob('*.aar'):
@@ -65,7 +65,7 @@ pw=tools/'test.signing'
 if not debugkey.exists():
  pw.write_text(token_hex(24))
  run('keytool','-genkeypair','-keystore',debugkey,'-storepass:file',pw,'-alias','test','-keyalg','RSA','-keysize','3072','-validity','730','-dname','CN=vkssh Development')
-apk=root/'build/vkssh-Android-arm64-0.5.9-test.apk'
+apk=root/'build/vkssh-Android-arm64-0.5.10-test.apk'
 run('java','-jar',build/'lib/apksigner.jar','sign','--ks',debugkey,'--ks-pass','file:'+str(pw),'--out',apk,temp/'aligned.apk')
 run('java','-jar',build/'lib/apksigner.jar','verify','--verbose',apk)
 run(build/'zipalign.exe','-c','-P','16','4',apk)

@@ -36,8 +36,37 @@ def author(bundle, work, version):
     add(product, 'Property', Id='ARPPRODUCTICON', Value='vkssh.ico')
     add(product, 'Property', Id='ARPURLINFOABOUT', Value='https://github.com/Hollow288/vkssh')
     add(product, 'Property', Id='WIXUI_INSTALLDIR', Value='INSTALLDIR')
+    add(product, 'Property', Id='DESKTOP_SHORTCUT', Value='1')
     add(product, 'UIRef', Id='WixUI_InstallDir')
     add(product, 'WixVariable', Id='WixUILicenseRtf', Value='license.rtf')
+    ui = add(wix, 'UI')
+    options = add(
+        ui,
+        'Dialog',
+        Id='OptionsDlg',
+        Width='370',
+        Height='270',
+        Title='vkssh 安装选项',
+    )
+    add(options, 'Control', Id='BannerLine', Type='Line', X='0', Y='44', Width='370', Height='0')
+    add(options, 'Control', Id='BottomLine', Type='Line', X='0', Y='234', Width='370', Height='0')
+    add(options, 'Control', Id='Title', Type='Text', X='15', Y='6', Width='300', Height='15',
+        Transparent='yes', NoPrefix='yes', Text='安装选项')
+    add(options, 'Control', Id='Description', Type='Text', X='20', Y='65', Width='330', Height='30',
+        NoPrefix='yes', Text='请选择要创建的快捷方式。')
+    add(options, 'Control', Id='DesktopShortcut', Type='CheckBox', X='20', Y='105', Width='330', Height='18',
+        Property='DESKTOP_SHORTCUT', CheckBoxValue='1', Text='创建桌面快捷方式')
+    add(options, 'Control', Id='Back', Type='PushButton', X='180', Y='243', Width='56', Height='17',
+        Text='返回')
+    add(options, 'Control', Id='Next', Type='PushButton', X='236', Y='243', Width='56', Height='17',
+        Default='yes', Text='安装')
+    add(options, 'Control', Id='Cancel', Type='PushButton', X='304', Y='243', Width='56', Height='17',
+        Cancel='yes', Text='取消')
+    publish = add(ui, 'Publish', Dialog='InstallDirDlg', Control='Next', Event='NewDialog', Value='OptionsDlg', Order='5')
+    publish.text = 'WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"'
+    add(ui, 'Publish', Dialog='OptionsDlg', Control='Back', Event='NewDialog', Value='InstallDirDlg').text = '1'
+    add(ui, 'Publish', Dialog='OptionsDlg', Control='Next', Event='NewDialog', Value='VerifyReadyDlg').text = '1'
+    add(ui, 'Publish', Dialog='OptionsDlg', Control='Cancel', Event='SpawnDialog', Value='CancelDlg').text = '1'
     license_text = (ROOT / 'LICENSE').read_text(encoding='ascii')
     (work / 'license.rtf').write_text(
         r'{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\f0\fs18 ' +
@@ -58,6 +87,9 @@ def author(bundle, work, version):
         marker(comp, cid)
         add(feature, 'ComponentRef', Id=cid)
         return comp
+
+    desktop_component = component(install, 'desktop-shortcut')
+    add(desktop_component, 'Condition').text = 'DESKTOP_SHORTCUT = "1"'
 
     # Only the curated ZIP is included. Never harvest the build directory.
     with zipfile.ZipFile(bundle) as z:
@@ -81,7 +113,7 @@ def author(bundle, work, version):
                 add(comp, 'Shortcut', Id='StartMenu', Directory='ProgramMenuFolder',
                     Name='vkssh', WorkingDirectory='INSTALLDIR', Target='[INSTALLDIR]vkssh.exe',
                     Icon='vkssh.ico')
-                add(comp, 'Shortcut', Id='Desktop', Directory='DesktopFolder',
+                add(desktop_component, 'Shortcut', Id='Desktop', Directory='DesktopFolder',
                     Name='vkssh', WorkingDirectory='INSTALLDIR', Target='[INSTALLDIR]vkssh.exe',
                     Icon='vkssh.ico')
     # RemoveFolder only removes empty directories. The database and keys in

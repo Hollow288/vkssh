@@ -130,9 +130,9 @@ void main() {
     expect(() => parsePalette(old), throwsFormatException);
   });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.10', appVersion), greaterThan(0));
-    expect(compareReleaseVersions('0.5.9', 'v0.5.9'), 0);
-    expect(compareReleaseVersions('0.5.8', appVersion), lessThan(0));
+    expect(compareReleaseVersions('v0.5.11', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
+    expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
     expect(releaseVersionParts('latest'), isNull);
   });
@@ -152,12 +152,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.10';
+    desk.updates.version = '0.5.11';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.10';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.11';
     desk.refresh();
     await tester.pump();
-    expect(find.text('v0.5.10 可更新'), findsOneWidget);
+    expect(find.text('v0.5.11 可更新'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
   test('Traffic rate formatting and Y-axis ceiling scale cleanly', () {
