@@ -28,8 +28,11 @@ def author(bundle, work, version):
     wix = ET.Element('Wix', xmlns='http://schemas.microsoft.com/wix/2006/wi')
     product = add(wix, 'Product', Id='*', Name='vkssh', Manufacturer='vkssh contributors',
                   Language='2052', Version=version, UpgradeCode=str(UPGRADE))
+    # A custom directory can be on a drive whose root denies limited users
+    # access to Config.Msi. Elevation lets Windows Installer secure its
+    # rollback files reliably while the application data remains per-user.
     add(product, 'Package', InstallerVersion='500', Compressed='yes',
-        InstallScope='perUser', InstallPrivileges='limited')
+        InstallScope='perUser', InstallPrivileges='elevated')
     add(product, 'MajorUpgrade', DowngradeErrorMessage='A newer version of vkssh is already installed.')
     add(product, 'MediaTemplate', EmbedCab='yes', CompressionLevel='high')
     add(product, 'Icon', Id='vkssh.ico', SourceFile=str(ROOT / 'windows/runner/resources/app_icon.ico'))
