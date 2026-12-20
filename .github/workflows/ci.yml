@@ -137,7 +137,8 @@ jobs:
           '@ | python -
 
           $zipPath = "dist\vkssh-Windows-x64-$env:LABEL.zip"
-          python scripts/installer.py $zipPath
+          python scripts/installer.py $zipPath 2>&1 | Tee-Object -FilePath 'dist/wix-build.log'
+          if ($LASTEXITCODE) { throw "MSI build failed with exit code $LASTEXITCODE" }
 
           $msiPath = "dist\vkssh-Windows-x64-$env:LABEL.msi"
           $lines = foreach ($f in @($zipPath, $msiPath)) {
@@ -156,6 +157,15 @@ jobs:
             dist/SHA256-windows.txt
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload Windows packaging diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packaging-diagnostics
+          path: dist/wix-build.log
+          if-no-files-found: ignore
+          retention-days: 3
 
   android:
     name: Android arm64 (APK)
