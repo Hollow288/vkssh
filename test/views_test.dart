@@ -129,6 +129,36 @@ void main() {
     old['ui']['green'] = 'url(file)';
     expect(() => parsePalette(old), throwsFormatException);
   });
+  test('release version comparison ignores the v prefix and suffix', () {
+    expect(compareReleaseVersions('v0.5.9', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('0.5.8', 'v0.5.8'), 0);
+    expect(compareReleaseVersions('0.5.7', appVersion), lessThan(0));
+    expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
+    expect(releaseVersionParts('latest'), isNull);
+  });
+  testWidgets('shows a newer release notice in the top bar', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      DeskApp(
+        engine: Fixture(),
+        seed: {
+          'people': [blank('本地')],
+          'ui': <String, dynamic>{},
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final desk = tester.state(find.byType(Desk)) as dynamic;
+    desk.updates.version = '0.5.9';
+    desk.updates.url = 'https://github.com/Hollow288/vkssh/releases/tag/v0.5.9';
+    desk.refresh();
+    await tester.pump();
+    expect(find.text('v0.5.9 可更新'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
   test('Traffic rate formatting and Y-axis ceiling scale cleanly', () {
     expect(formatTrafficRate(0), (value: '0.0', unit: 'KB/s', shortUnit: 'K'));
     expect(formatTrafficRate(2.5 / 1024), (

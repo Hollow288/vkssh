@@ -43,6 +43,7 @@ def author(bundle, work, version):
         license_text.replace('\n', '\\par\n') + '}', encoding='ascii')
     target = add(product, 'Directory', Id='TARGETDIR', Name='SourceDir')
     add(target, 'Directory', Id='ProgramMenuFolder')
+    add(target, 'Directory', Id='DesktopFolder', Name='Desktop')
     local = add(target, 'Directory', Id='LocalAppDataFolder')
     profile = add(local, 'Directory', Id='VksshRoot', Name='vkssh')
     install = add(profile, 'Directory', Id='INSTALLDIR', Name='app')
@@ -77,6 +78,9 @@ def author(bundle, work, version):
             add(comp, 'File', Id=fid, Source=fid, Name=rel.name, **attrs)
             if str(rel) == 'vkssh.exe':
                 add(comp, 'Shortcut', Id='StartMenu', Directory='ProgramMenuFolder',
+                    Name='vkssh', WorkingDirectory='INSTALLDIR', Target='[INSTALLDIR]vkssh.exe',
+                    Icon='vkssh.ico')
+                add(comp, 'Shortcut', Id='Desktop', Directory='DesktopFolder',
                     Name='vkssh', WorkingDirectory='INSTALLDIR', Target='[INSTALLDIR]vkssh.exe',
                     Icon='vkssh.ico')
     # RemoveFolder only removes empty directories. The database and keys in

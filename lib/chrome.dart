@@ -402,6 +402,10 @@ extension _Chrome on _Desk {
                         ),
                         tool(L.folderOpen, '文件传输', () => start(null, true)),
                       ],
+                      if (updates.available && !updates.dismissed) ...[
+                        updateNotice(),
+                        space(4),
+                      ],
                       menu(
                         SizedBox(
                           width: 46,
@@ -495,6 +499,10 @@ extension _Chrome on _Desk {
                           color: muted,
                         ),
                       ),
+                    if (updates.available && !updates.dismissed) ...[
+                      updateNotice(),
+                      space(4),
+                    ],
                     space(10),
                   ],
                 ),

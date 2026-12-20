@@ -26,6 +26,7 @@ part 'dock.dart';
 part 'path_bar.dart';
 part 'settings.dart';
 part 'sync.dart';
+part 'update.dart';
 part 'palette.dart';
 part 'os_icons.dart';
 
@@ -152,6 +153,7 @@ class _Desk extends State<Desk> {
 
   Session? active, editOrigin;
   final cloud = SyncState();
+  final updates = UpdateState();
   J creds = {}, backup = {}, fileDraft = {};
   bool busy = false;
   @override
@@ -184,6 +186,7 @@ class _Desk extends State<Desk> {
       data.putIfAbsent('ui', () => <String, dynamic>{});
       if (widget.seed == null) await core.request('save', {'data': data});
       loaded = true;
+      if (widget.seed == null) beginUpdateChecks();
     } catch (e) {
       failure = '$e';
     }
@@ -251,6 +254,7 @@ class _Desk extends State<Desk> {
     FocusManager.instance.removeEarlyKeyEventHandler(menuShortcut);
     tabScroll.dispose();
     cloud.reset();
+    updates.dispose();
     clearSessions();
     if (widget.seed == null) core.stop();
     super.dispose();
