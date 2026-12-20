@@ -20,7 +20,7 @@ add = ET.SubElement
 
 
 def marker(component, name):
-    add(component, 'RegistryValue', Root='HKCU', Key=r'Software\vkssh\Installer',
+    add(component, 'RegistryValue', Root='HKLM', Key=r'Software\vkssh\Installer',
         Name=name, Type='integer', Value='1', KeyPath='yes')
 
 
@@ -29,10 +29,10 @@ def author(bundle, work, version):
     product = add(wix, 'Product', Id='*', Name='vkssh', Manufacturer='vkssh contributors',
                   Language='2052', Version=version, UpgradeCode=str(UPGRADE))
     # A custom directory can be on a drive whose root denies limited users
-    # access to Config.Msi. Elevation lets Windows Installer secure its
-    # rollback files reliably while the application data remains per-user.
+    # access to Config.Msi. A per-machine package requests UAC elevation so
+    # Windows Installer can secure its rollback files reliably.
     add(product, 'Package', InstallerVersion='500', Compressed='yes',
-        InstallScope='perUser', InstallPrivileges='elevated')
+        InstallScope='perMachine', InstallPrivileges='elevated')
     add(product, 'MajorUpgrade', DowngradeErrorMessage='A newer version of vkssh is already installed.')
     add(product, 'MediaTemplate', EmbedCab='yes', CompressionLevel='high')
     add(product, 'Icon', Id='vkssh.ico', SourceFile=str(ROOT / 'windows/runner/resources/app_icon.ico'))
@@ -79,8 +79,8 @@ def author(bundle, work, version):
     target = add(product, 'Directory', Id='TARGETDIR', Name='SourceDir')
     add(target, 'Directory', Id='ProgramMenuFolder')
     add(target, 'Directory', Id='DesktopFolder', Name='Desktop')
-    local = add(target, 'Directory', Id='LocalAppDataFolder')
-    profile = add(local, 'Directory', Id='VksshRoot', Name='vkssh')
+    program_files = add(target, 'Directory', Id='ProgramFiles64Folder')
+    profile = add(program_files, 'Directory', Id='VksshRoot', Name='vkssh')
     install = add(profile, 'Directory', Id='INSTALLDIR', Name='app')
     dirs = {PurePosixPath('.'): install}
     feature = add(product, 'Feature', Id='Client', Title='vkssh', Level='1')
