@@ -130,7 +130,7 @@ void main() {
     expect(() => parsePalette(old), throwsFormatException);
   });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.13', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.14', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
@@ -152,9 +152,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.13';
+    desk.updates.version = '0.5.14';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.13';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.14';
     desk.refresh();
     await tester.pump();
     expect(find.text('更新'), findsOneWidget);

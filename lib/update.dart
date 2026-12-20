@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.5.12';
+const appVersion = '0.5.13';
 const releaseRepository = 'Hollow288/vkssh';
 
 class UpdateState {
@@ -253,16 +253,23 @@ extension _Update on _Desk {
     final executable = Platform.resolvedExecutable;
     final script = File(paths.join(temp.path, 'install-update.ps1'));
     await script.writeAsString(r'''
-param([int] $ParentPid, [string] $MsiPath, [string] $AppPath, [string] $TempPath)
+param([int] $ParentPid, [string] $MsiPath, [string] $AppPath, [string] $TempPath, [string] $LogPath)
 $ErrorActionPreference = 'SilentlyContinue'
 while (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {
   Start-Sleep -Milliseconds 250
 }
 $arguments = "/i `"$MsiPath`" /passive /norestart"
-$result = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
-if ($result.ExitCode -eq 0 -or $result.ExitCode -eq 3010) {
-  Start-Process -FilePath $AppPath
+$result = $null
+"vkssh updater started" | Set-Content -LiteralPath $LogPath
+try {
+  # Explicitly request elevation so a per-machine MSI shows the UAC prompt.
+  $result = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList $arguments -Wait -PassThru
+  "msiexec exit code: $($result.ExitCode)" | Add-Content -LiteralPath $LogPath
+} catch {
+  "msiexec error: $($_.Exception.Message)" | Add-Content -LiteralPath $LogPath
 }
+# Reopen the current app even when the user cancels UAC or MSI reports an error.
+Start-Process -FilePath $AppPath
 Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
 ''');
     if (!await prepareExit()) {
@@ -288,6 +295,8 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         executable,
         '-TempPath',
         temp.path,
+        '-LogPath',
+        paths.join(Directory.systemTemp.path, 'vkssh-update.log'),
       ], mode: ProcessStartMode.detached);
       exit(0);
     } catch (e) {
