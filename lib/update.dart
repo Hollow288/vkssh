@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.5.10';
+const appVersion = '0.5.11';
 const releaseRepository = 'Hollow288/vkssh';
 
 class UpdateState {
@@ -8,7 +8,9 @@ class UpdateState {
   Timer? timer;
   int generation = 0;
   bool checking = false, dismissed = false;
-  String? version, url;
+  bool downloading = false, installing = false;
+  double? progress;
+  String? version, url, packageUrl, packageName;
 
   bool get available => version != null && url != null;
 
@@ -18,6 +20,7 @@ class UpdateState {
     client = null;
     timer?.cancel();
     timer = null;
+    progress = null;
   }
 }
 
@@ -54,7 +57,7 @@ extension _Update on _Desk {
   }
 
   Future<void> checkForUpdates({bool manual = false}) async {
-    if (updates.checking) return;
+    if (updates.checking || updates.downloading || updates.installing) return;
     final epoch = ++updates.generation;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     updates.client = client;
@@ -97,10 +100,31 @@ extension _Update on _Desk {
       if (compareReleaseVersions(tag, appVersion) > 0) {
         updates.version = latest.join('.');
         updates.url = link;
+        updates.packageUrl = null;
+        updates.packageName = null;
+        final assets = raw['assets'];
+        if (assets is List) {
+          for (final asset in assets) {
+            if (asset is! Map) continue;
+            final name = asset['name'];
+            final download = asset['browser_download_url'];
+            if (name is! String || download is! String) continue;
+            final parsedDownload = Uri.tryParse(download);
+            if (parsedDownload?.isAbsolute != true ||
+                !_isInstallerForCurrentPlatform(name)) {
+              continue;
+            }
+            updates.packageUrl = download;
+            updates.packageName = name;
+            break;
+          }
+        }
         updates.dismissed = false;
       } else {
         updates.version = null;
         updates.url = null;
+        updates.packageUrl = null;
+        updates.packageName = null;
         if (manual) toast('当前已是最新版本 v$appVersion');
       }
     } catch (e) {
@@ -113,6 +137,20 @@ extension _Update on _Desk {
         refresh();
       }
     }
+  }
+
+  bool _isInstallerForCurrentPlatform(String name) {
+    final lower = name.toLowerCase();
+    if (Platform.isWindows) {
+      return lower.contains('windows-x64') && lower.endsWith('.msi');
+    }
+    if (Platform.isMacOS) {
+      return lower.contains('macos-universal') && lower.endsWith('.dmg');
+    }
+    if (Platform.isAndroid) {
+      return lower.contains('android-arm64') && lower.endsWith('.apk');
+    }
+    return false;
   }
 
   Future<void> openUpdatePage() async {
@@ -139,45 +177,175 @@ extension _Update on _Desk {
     }
   }
 
+  Future<void> installUpdate() async {
+    final download = updates.packageUrl;
+    if (download == null || !Platform.isWindows) {
+      await openUpdatePage();
+      return;
+    }
+    if (updates.downloading || updates.installing) return;
+    final parsed = Uri.tryParse(download);
+    if (parsed == null || !parsed.isAbsolute) {
+      await openUpdatePage();
+      return;
+    }
+    final temp = await Directory.systemTemp.createTemp('vkssh-update-');
+    final name = (updates.packageName ?? 'vkssh-update.msi').replaceAll(
+      RegExp(r'[^A-Za-z0-9._-]'),
+      '_',
+    );
+    final file = File(paths.join(temp.path, name));
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    updates.downloading = true;
+    updates.progress = null;
+    refresh();
+    try {
+      final request = await client.getUrl(parsed);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/octet-stream');
+      request.headers.set(HttpHeaders.userAgentHeader, 'vkssh/$appVersion');
+      final response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
+      if (response.statusCode != 200) {
+        throw '下载失败 · HTTP ${response.statusCode}';
+      }
+      final total = response.contentLength;
+      var received = 0;
+      final sink = file.openWrite();
+      try {
+        await for (final chunk in response.timeout(
+          const Duration(seconds: 30),
+        )) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (total > 0) {
+            updates.progress = received / total;
+            refresh();
+          }
+        }
+      } finally {
+        await sink.close();
+      }
+      if (received == 0 || !await file.exists()) {
+        throw '下载文件为空';
+      }
+      updates.downloading = false;
+      updates.installing = true;
+      updates.progress = 1;
+      refresh();
+      await _installWindowsMsi(file, temp);
+    } catch (e) {
+      updates.downloading = false;
+      updates.installing = false;
+      updates.progress = null;
+      refresh();
+      try {
+        await temp.delete(recursive: true);
+      } catch (_) {}
+      if (mounted) toast('自动更新失败 · $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _installWindowsMsi(File msi, Directory temp) async {
+    final executable = Platform.resolvedExecutable;
+    final script = File(paths.join(temp.path, 'install-update.ps1'));
+    await script.writeAsString(r'''
+param([int] $ParentPid, [string] $MsiPath, [string] $AppPath, [string] $TempPath)
+$ErrorActionPreference = 'SilentlyContinue'
+while (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {
+  Start-Sleep -Milliseconds 250
+}
+$arguments = "/i `"$MsiPath`" /passive /norestart"
+$result = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
+if ($result.ExitCode -eq 0 -or $result.ExitCode -eq 3010) {
+  Start-Process -FilePath $AppPath
+}
+Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
+''');
+    if (!await prepareExit()) {
+      updates.installing = false;
+      refresh();
+      return;
+    }
+    try {
+      await Process.start('powershell.exe', [
+        '-NoLogo',
+        '-NoProfile',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        script.path,
+        '-ParentPid',
+        '$pid',
+        '-MsiPath',
+        msi.path,
+        '-AppPath',
+        executable,
+        '-TempPath',
+        temp.path,
+      ], mode: ProcessStartMode.detached);
+      exit(0);
+    } catch (e) {
+      exiting = false;
+      updates.installing = false;
+      refresh();
+      rethrow;
+    }
+  }
+
   Widget updateNotice() {
     final version = updates.version;
     if (version == null || updates.url == null || updates.dismissed) {
       return const SizedBox.shrink();
     }
+    final busy = updates.downloading || updates.installing;
+    final canAutoInstall = Platform.isWindows && updates.packageUrl != null;
+    final label = updates.installing
+        ? '安装中'
+        : updates.downloading
+        ? '下载中'
+        : '更新';
     return Tooltip(
-      message: '发现新版 v$version，点击打开下载页',
+      message: busy
+          ? '正在准备更新，请稍候'
+          : canAutoInstall
+          ? '发现新版 v$version，点击自动下载并安装'
+          : '发现新版 v$version，点击打开下载页',
       child: Material(
-        color: blue.withValues(alpha: dark ? .19 : .12),
+        color: ink.withValues(alpha: dark ? .10 : .07),
         borderRadius: radius,
         child: InkWell(
           borderRadius: radius,
-          onTap: openUpdatePage,
+          onTap: busy
+              ? null
+              : canAutoInstall
+              ? installUpdate
+              : openUpdatePage,
           child: Container(
             height: compact ? 34 : 30,
-            padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 9),
-            decoration: BoxDecoration(
-              borderRadius: radius,
-              border: Border.all(color: blue.withValues(alpha: .35)),
-            ),
+            constraints: const BoxConstraints(minWidth: 58),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
+            decoration: BoxDecoration(borderRadius: radius),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ico(L.download, c: blue, size: 15),
-                space(5),
-                txt(
-                  compact ? '更新' : 'v$version 可更新',
-                  c: blue,
-                  fs: 12,
-                  bold: true,
-                ),
-                space(3),
-                GestureDetector(
-                  onTap: () {
-                    updates.dismissed = true;
-                    refresh();
-                  },
-                  child: ico(L.x, c: blue, size: 13),
-                ),
+                if (busy)
+                  SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      value: updates.progress,
+                      color: blue,
+                    ),
+                  ),
+                if (busy) space(6),
+                txt(label, c: ink, fs: 12, bold: true),
               ],
             ),
           ),
