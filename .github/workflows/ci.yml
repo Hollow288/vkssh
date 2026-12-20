@@ -138,7 +138,12 @@ jobs:
 
           $zipPath = "dist\vkssh-Windows-x64-$env:LABEL.zip"
           python scripts/installer.py $zipPath 2>&1 | Tee-Object -FilePath 'dist/wix-build.log'
-          if ($LASTEXITCODE) { throw "MSI build failed with exit code $LASTEXITCODE" }
+          if ($LASTEXITCODE) {
+            $encoded = [Convert]::ToBase64String(
+              [Text.Encoding]::UTF8.GetBytes((Get-Content 'dist/wix-build.log' -Raw)))
+            Write-Output "::error title=WiX packaging log::$encoded"
+            throw "MSI build failed with exit code $LASTEXITCODE"
+          }
 
           $msiPath = "dist\vkssh-Windows-x64-$env:LABEL.msi"
           $lines = foreach ($f in @($zipPath, $msiPath)) {
