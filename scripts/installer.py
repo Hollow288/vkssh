@@ -19,8 +19,8 @@ UPGRADE = uuid.UUID('c405dcc4-456e-43c0-998c-56f0135a6eb2')
 add = ET.SubElement
 
 
-def marker(component, name):
-    add(component, 'RegistryValue', Root='HKLM', Key=r'Software\vkssh\Installer',
+def marker(component, name, root='HKLM'):
+    add(component, 'RegistryValue', Root=root, Key=r'Software\vkssh\Installer',
         Name=name, Type='integer', Value='1', KeyPath='yes')
 
 
@@ -85,15 +85,17 @@ def author(bundle, work, version):
     dirs = {PurePosixPath('.'): install}
     feature = add(product, 'Feature', Id='Client', Title='vkssh', Level='1')
 
-    def component(directory, key):
+    def component(directory, key, marker_root='HKLM'):
         guid = uuid.uuid5(UPGRADE, key.lower())
         cid = 'C' + guid.hex
         comp = add(directory, 'Component', Id=cid, Guid=str(guid), Win64='yes')
-        marker(comp, cid)
+        marker(comp, cid, marker_root)
         add(feature, 'ComponentRef', Id=cid)
         return comp
 
-    desktop_component = component(install, 'desktop-shortcut')
+    # Non-advertised shortcuts use a per-user registry key path as required by
+    # ICE43, while ordinary application files stay machine-scoped.
+    desktop_component = component(install, 'desktop-shortcut', 'HKCU')
     # Component children follow a strict schema order. Keep the condition before
     # the registry marker and shortcut elements.
     condition = ET.Element('Condition')
@@ -112,7 +114,8 @@ def author(bundle, work, version):
                 if parent not in dirs:
                     dirs[parent] = add(dirs[parent.parent], 'Directory',
                                        Id=f'D{len(dirs)}', Name=parent.name)
-            comp = component(dirs[rel.parent], 'file/' + str(rel))
+            marker_root = 'HKCU' if str(rel) == 'vkssh.exe' else 'HKLM'
+            comp = component(dirs[rel.parent], 'file/' + str(rel), marker_root)
             fid = 'F' + hashlib.sha256(str(rel).encode()).hexdigest()[:24]
             (work / fid).write_bytes(z.read(entry))
             # Bundle typefaces as language-neutral resources, never system fonts.
