@@ -39,7 +39,9 @@ def author(bundle, work, version):
     add(product, 'Property', Id='DESKTOP_SHORTCUT', Value='1')
     add(product, 'UIRef', Id='WixUI_InstallDir')
     add(product, 'WixVariable', Id='WixUILicenseRtf', Value='license.rtf')
-    ui = add(wix, 'UI')
+    # WiX 3 requires custom UI elements to live inside a Fragment.
+    fragment = add(wix, 'Fragment')
+    ui = add(fragment, 'UI')
     options = add(
         ui,
         'Dialog',
@@ -89,7 +91,11 @@ def author(bundle, work, version):
         return comp
 
     desktop_component = component(install, 'desktop-shortcut')
-    add(desktop_component, 'Condition').text = 'DESKTOP_SHORTCUT = "1"'
+    # Component children follow a strict schema order. Keep the condition before
+    # the registry marker and shortcut elements.
+    condition = ET.Element('Condition')
+    condition.text = 'DESKTOP_SHORTCUT = "1"'
+    desktop_component.insert(0, condition)
 
     # Only the curated ZIP is included. Never harvest the build directory.
     with zipfile.ZipFile(bundle) as z:
