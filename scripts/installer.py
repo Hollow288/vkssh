@@ -27,7 +27,7 @@ def marker(component, name):
 def author(bundle, work, version):
     wix = ET.Element('Wix', xmlns='http://schemas.microsoft.com/wix/2006/wi')
     product = add(wix, 'Product', Id='*', Name='vkssh', Manufacturer='vkssh contributors',
-                  Language='1033', Version=version, UpgradeCode=str(UPGRADE))
+                  Language='2052', Version=version, UpgradeCode=str(UPGRADE))
     add(product, 'Package', InstallerVersion='500', Compressed='yes',
         InstallScope='perUser', InstallPrivileges='limited')
     add(product, 'MajorUpgrade', DowngradeErrorMessage='A newer version of vkssh is already installed.')
@@ -35,7 +35,8 @@ def author(bundle, work, version):
     add(product, 'Icon', Id='vkssh.ico', SourceFile=str(ROOT / 'windows/runner/resources/app_icon.ico'))
     add(product, 'Property', Id='ARPPRODUCTICON', Value='vkssh.ico')
     add(product, 'Property', Id='ARPURLINFOABOUT', Value='https://github.com/Hollow288/vkssh')
-    add(product, 'UIRef', Id='WixUI_Minimal')
+    add(product, 'Property', Id='WIXUI_INSTALLDIR', Value='INSTALLDIR')
+    add(product, 'UIRef', Id='WixUI_InstallDir')
     add(product, 'WixVariable', Id='WixUILicenseRtf', Value='license.rtf')
     license_text = (ROOT / 'LICENSE').read_text(encoding='ascii')
     (work / 'license.rtf').write_text(
@@ -106,7 +107,7 @@ def build(bundle):
         subprocess.run([tools / 'candle.exe', '-nologo', '-arch', 'x64', 'vkssh.wxs'],
                        cwd=work, check=True)
         subprocess.run([tools / 'light.exe', '-nologo', '-spdb', '-ext', 'WixUIExtension',
-                        '-cultures:en-us', 'vkssh.wixobj', '-out', dest], cwd=work, check=True)
+                        '-cultures:zh-CN', 'vkssh.wixobj', '-out', dest], cwd=work, check=True)
     sums = dest.with_name(f'vkssh-{version}-SHA256.txt')
     lines = sums.read_text(encoding='ascii').splitlines() if sums.exists() else []
     lines = [line for line in lines if not line.endswith('  ' + dest.name)]

@@ -1,4 +1,4 @@
-"""Create the 0.5.8 preview distribution from an existing Windows and APK build."""
+"""Create the 0.5.9 preview distribution from an existing Windows and APK build."""
 import hashlib
 import os
 from pathlib import Path
@@ -10,9 +10,9 @@ from distribution import ROOT, distribution_core
 os.chdir(ROOT)
 out=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else ROOT/'build/dist'
 out.mkdir(parents=True,exist_ok=True)
-windows='vkssh-Windows-x64-0.5.8-test'
-source='vkssh-Source-0.5.8'
-apk='vkssh-Android-arm64-0.5.8-test.apk'
+windows='vkssh-Windows-x64-0.5.9-test'
+source='vkssh-Source-0.5.9'
+apk='vkssh-Android-arm64-0.5.9-test.apk'
 base=Path('build/desktop')
 docs=['LICENSE','THIRD_PARTY.txt','theme-example.json','assets/Inter-LICENSE.txt','assets/FiraCode-LICENSE.txt','assets/JetBrainsMono-LICENSE.txt']
 
@@ -57,7 +57,7 @@ shutil.copyfile(Path('build')/apk,out/apk)
 for label,w in [('local-path',1377),('profiles',1377),('profiles',1280),('profiles',390),('path',1280),('path',1377),('path',390),('tabs',1100),('more',1377),('more',1280),('more',390),('menu',390),('menu',1377),('menu',1280),('choices',1377),('choices',390),('connected',1377),('advanced',390),('advanced',1280),('sudo',390),('sudo',1280),('hover',1377),('hover',1280),('selected',390),('preview',1280),('preview',390),('reference',1534),('reference',1264),('terminal',1534),('terminal',1264),('edit',1280),('settings',1264),('terminal',1280),('terminal',390),('hosts',1280),('settings',1280),('sftp',390),('sftp',1534),('sftp',1264),('connected',1534),('connected',390),('commands',1534),('commands',1264),('commands',390),('commands',1280),('hosts',1377),('edit',1377),('terminal',1377),('terminal',960),('snippets',1377),('snip',960),('snippets',390),('advanced',1377)]:
     p=Path('build',f'{label}-{w}.png')
     if p.exists():
-        shutil.copyfile(p,out/f'vkssh-{label}-{w}-0.5.8.png')
+        shutil.copyfile(p,out/f'vkssh-{label}-{w}-0.5.9.png')
 
 checks=[]
 for name in (source+'.zip',windows+'.zip',apk):
@@ -71,4 +71,4 @@ for name in (source+'.zip',windows+'.zip',apk):
         for block in iter(lambda:f.read(1024*1024),b''):
             h.update(block)
     checks.append(h.hexdigest()+'  '+name)
-(out/'vkssh-0.5.8-SHA256.txt').write_text('\n'.join(checks)+'\n',encoding='utf-8')
+(out/'vkssh-0.5.9-SHA256.txt').write_text('\n'.join(checks)+'\n',encoding='utf-8')
