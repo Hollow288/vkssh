@@ -141,6 +141,8 @@ extension _Cloud on _Desk {
     p['sync'] = <String, dynamic>{
       'url': cloud.url,
       'account': cloud.account,
+      'token': cloud.token,
+      'phrase': cloud.phrase,
       'rev': rev,
       'dirty': dirty,
       'at': DateTime.now().toLocal().toString().substring(0, 19),
@@ -163,13 +165,82 @@ extension _Cloud on _Desk {
     final remote = cloud.conflict;
     if (remote == null) return;
     if (!await confirm('选择保留的版本', local ? '将覆盖云端整份配置。' : '将覆盖本地整份配置。')) return;
+    if (!identical(remote, cloud.conflict)) return;
     if (!local) p.addAll(remote['data']);
     mark(remote['rev'], local);
     if (local) await uploadCloud();
   }
 
-  Future<void> loginCloud(J a) async {
-    if (cloud.busy) return;
+  bool isCloudProfile(J profile) {
+    if (profile['kind'] == 'cloud') return true;
+    final sync = profile['sync'];
+    return sync is J &&
+        sync['url'] is String &&
+        (sync['url'] as String).isNotEmpty &&
+        sync['account'] is String &&
+        (sync['account'] as String).isNotEmpty;
+  }
+
+  // A legacy profile can contain synced data without a separate local profile.
+  // Never display it while authentication is pending.
+  void ensureLocalProfile() {
+    if (!isCloudProfile(selectedProfile)) {
+      data.remove('localUser');
+      return;
+    }
+    final index = data['localUser'];
+    if (index is int &&
+        index >= 0 &&
+        index < people.length &&
+        !isCloudProfile(people[index])) {
+      return;
+    }
+    var local = people.indexWhere((profile) => !isCloudProfile(profile));
+    if (local < 0) {
+      local = people.length;
+      people.add(blank('本地'));
+    }
+    data['localUser'] = local;
+  }
+
+  bool get hasCloudProfile => data['localUser'] != null;
+  bool get hasPendingCloudChanges => people.any(
+    (profile) => isCloudProfile(profile) && profile['sync']['dirty'] == true,
+  );
+  bool get canRestoreCloud {
+    if (!hasCloudProfile) return false;
+    final sync = selectedProfile['sync'];
+    return [
+      'url',
+      'account',
+      'token',
+      'phrase',
+    ].every((key) => sync[key] is String && sync[key].isNotEmpty);
+  }
+
+  void discardCloudProfiles([J? selected]) {
+    final local = selected ?? people[data['localUser']];
+    final kept = <J>[
+      for (final profile in people)
+        if (!isCloudProfile(profile)) profile,
+    ];
+    clearSessions();
+    cloud.reset();
+    data['people'] = kept;
+    data['user'] = kept.indexOf(local);
+    data.remove('localUser');
+    go(4);
+    save();
+  }
+
+  Future<void> restoreCloudLogin() async {
+    if (canRestoreCloud) {
+      await loginCloud(selectedProfile['sync'], restoring: true);
+    }
+  }
+
+  Future<void> loginCloud(J a, {bool restoring = false}) async {
+    if (cloud.busy || cloud.online) return;
     cloud.reset();
     final epoch = cloud.generation;
     cloud.busy = true;
@@ -179,6 +250,7 @@ extension _Cloud on _Desk {
     try {
       final u = Uri.parse(a['url'].toString().trim());
       if (!u.hasAuthority ||
+          u.host.isEmpty ||
           u.userInfo.isNotEmpty ||
           u.hasQuery ||
           u.hasFragment ||
@@ -201,37 +273,56 @@ extension _Cloud on _Desk {
         ..connectionTimeout = const Duration(seconds: 15);
       final remote = await readVault();
       if (epoch != cloud.generation) return;
-      final saved = p['sync'],
-          same = cloud.url == saved['url'] && cloud.account == saved['account'];
+      // Only switch after authentication and decryption. A new account starts
+      // with its own defaults, even when the local profile has pending edits.
+      final target = people.cast<J>().where((profile) {
+        final sync = profile['sync'];
+        return sync['url'] == cloud.url && sync['account'] == cloud.account;
+      }).firstOrNull;
+      final saved = target?['sync'] ?? const <String, dynamic>{};
       final rev = remote['rev'] as int;
-      if (same && (saved['rev'] ?? 0) > rev) throw '云端版本回退，请核对服务';
-      if (rev == 0 &&
-          !same &&
-          saved['account'] != null &&
-          !await confirm('首次同步', '将当前配置加密上传到新账户？')) {
-        cloud.reset();
-        refresh();
-        return;
+      if ((saved['rev'] ?? 0) > rev) throw '云端版本回退，请核对服务';
+      if (hasSessions || draft != null) {
+        if (!await confirm('切换到云端配置', '将断开当前会话并关闭编辑，继续吗？')) {
+          if (epoch == cloud.generation) {
+            cloud.reset();
+            refresh();
+          }
+          return;
+        }
+        if (epoch != cloud.generation) return;
       }
-      if (epoch != cloud.generation) return;
+
+      clearSessions();
+      data['localUser'] ??= data['user'] ?? 0;
+      final profile =
+          target ?? (blank('云端 · ${cloud.account}')..['kind'] = 'cloud');
+      if (target == null) people.add(profile);
+      data['user'] = people.indexOf(profile);
       cloud.online = true;
-      creds = {};
-      if (rev == 0 || same && saved['rev'] == rev && saved['dirty'] == true) {
+      go(page);
+      if (rev == 0 || saved['rev'] == rev && saved['dirty'] == true) {
         push = true;
         mark(rev, true);
-      } else if (saved['dirty'] == true || !same && saved['account'] != null) {
+      } else if (saved['dirty'] == true) {
+        // Keep the original revision until the user resolves this conflict.
+        saved['token'] = cloud.token;
+        saved['phrase'] = cloud.phrase;
         paused(remote);
+        save();
       } else {
         p.addAll(remote['data']);
-        draft = null;
-        folder = '';
         mark(rev, false);
       }
     } catch (e) {
       if (epoch == cloud.generation) {
-        cloud.reset();
-        cloud.error = '$e';
-        refresh();
+        if (restoring && invalidCredentials(e)) {
+          rejectCloudLogin(e);
+        } else {
+          cloud.reset();
+          cloud.error = restoring ? '自动登录失败 · $e' : '$e';
+          refresh();
+        }
       }
     } finally {
       if (epoch == cloud.generation) {
@@ -240,6 +331,25 @@ extension _Cloud on _Desk {
       }
     }
     if (push && epoch == cloud.generation) await uploadCloud();
+  }
+
+  bool invalidCredentials(Object e) => e == '账户或访问令牌无效' || e == '口令错误或数据损坏';
+
+  void rejectCloudLogin(Object error) {
+    final sync = selectedProfile['sync'];
+    if (hasPendingCloudChanges) {
+      // Preserve unsent edits for re-authentication without exposing them.
+      sync.remove('token');
+      sync.remove('phrase');
+      clearSessions();
+      cloud.reset();
+      go(4);
+      save();
+    } else {
+      discardCloudProfiles();
+    }
+    cloud.error = '$error';
+    refresh();
   }
 
   void queueSync([int delay = 400]) {
@@ -273,6 +383,10 @@ extension _Cloud on _Desk {
       if (seq != cloud.seq) retry = 300;
     } catch (e) {
       if (epoch != cloud.generation) return;
+      if (invalidCredentials(e)) {
+        rejectCloudLogin(e);
+        return;
+      }
       if (e == 'conflict') {
         try {
           final remote = await readVault();
@@ -281,6 +395,10 @@ extension _Cloud on _Desk {
           return;
         } catch (ex) {
           if (epoch == cloud.generation) {
+            if (invalidCredentials(ex)) {
+              rejectCloudLogin(ex);
+              return;
+            }
             cloud.error = '$ex';
             cloud.state = '同步失败';
           }

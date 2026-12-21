@@ -493,7 +493,9 @@ extension _Chrome on _Desk {
                         constraints: const BoxConstraints(maxWidth: 145),
                         child: btn(
                           L.userRound,
-                          p['name'],
+                          cloud.online && cloud.account.isNotEmpty
+                              ? cloud.account
+                              : p['name'],
                           () => go(4),
                           text: true,
                           color: muted,

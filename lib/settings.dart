@@ -437,9 +437,24 @@ extension _Settings on _Desk {
     );
   }
 
+  Future<void> leaveCloud([J? selected]) async {
+    final owner = selectedProfile;
+    if (hasPendingCloudChanges &&
+        !await confirm('退出登录', '未同步的云端修改将从这台设备删除，继续吗？')) {
+      return;
+    }
+    if (mounted && identical(selectedProfile, owner)) {
+      discardCloudProfiles(selected);
+    }
+  }
+
   Future<void> changeUser(int i) async {
-    if ((hasSessions || p['sync']['dirty'] == true && cloud.online) &&
-        !await confirm('切换本地配置', '将断开当前会话并退出同步登录，继续吗？')) {
+    final target = people[i];
+    if (hasSessions && !await confirm('切换本地配置', '将断开当前会话，继续吗？')) {
+      return;
+    }
+    if (hasCloudProfile) {
+      await leaveCloud(target);
       return;
     }
     clearSessions();
@@ -451,27 +466,36 @@ extension _Settings on _Desk {
 
   Widget profileChoice() {
     // Don't switch profiles until changeUser has completed its confirmation.
-    final model = <String, dynamic>{'profile': '${data['user'] ?? 0}'};
+    final model = <String, dynamic>{'profile': '${people.indexOf(p)}'};
     return select(model, 'profile', '', {
-      for (int i = 0; i < people.length; i++) '$i': people[i]['name'],
+      for (int i = 0; i < people.length; i++)
+        if (!isCloudProfile(people[i]) || identical(people[i], p))
+          '$i': people[i]['name'],
     }, changed: () => changeUser(int.parse(model['profile'])));
   }
 
   Widget accounts() {
     final linked = cloud.online;
     final a = creds;
-    a.putIfAbsent('url', () => p['sync']['url'] ?? '');
-    a.putIfAbsent('account', () => p['sync']['account'] ?? '');
+    a.putIfAbsent('url', () => selectedProfile['sync']['url'] ?? '');
+    a.putIfAbsent('account', () => selectedProfile['sync']['account'] ?? '');
     return split(
       col([
         head(L.cloud, '云端同步', [
           txt(
-            cloud.state.isEmpty ? '未登录' : cloud.state,
+            cloud.state.isNotEmpty
+                ? cloud.state
+                : canRestoreCloud
+                ? '待重连'
+                : '未登录',
             c: linked ? green : muted,
             fs: 12,
           ),
         ]),
-        if (!linked) ...[
+        if (!linked && canRestoreCloud) ...[
+          if (!cloud.busy)
+            btn(L.refreshCw, '重试', restoreCloudLogin, text: true),
+        ] else if (!linked) ...[
           field(a, 'url', '服务地址', hint: 'https://sync.example.com'),
           field(a, 'account', '账户'),
           field(a, 'token', '访问令牌', secret: true),
@@ -516,12 +540,9 @@ extension _Settings on _Desk {
               !cloud.busy &&
               cloud.conflict == null)
             btn(L.refreshCw, '重试', uploadCloud, text: true),
-          btn(L.logOut, '退出登录', () {
-            cloud.reset();
-            creds = {};
-            refresh();
-          }, text: true),
         ],
+        if (hasCloudProfile)
+          btn(L.logOut, '退出登录', () => leaveCloud(), text: true),
         if (cloud.error.isNotEmpty) ...[
           gap,
           txt(cloud.error, c: red, lines: 4),

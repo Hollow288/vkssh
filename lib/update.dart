@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.5.13';
+const appVersion = '0.5.14';
 const releaseRepository = 'Hollow288/vkssh';
 
 class UpdateState {

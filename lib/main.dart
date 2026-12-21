@@ -96,7 +96,11 @@ class _Desk extends State<Desk> {
   bool loaded = false;
   String? failure;
   List get people => data['people'];
-  J get p => people[data['user'] ?? 0];
+  J get selectedProfile => people[data['user'] ?? 0];
+  // A remembered cloud profile stays locked until this login is verified.
+  J get p => !cloud.online && data['localUser'] != null
+      ? people[data['localUser']]
+      : selectedProfile;
   J get ui => data['ui'];
   J get palette => ui['theme'] == 'custom' ? ui['custom'] : const {};
   bool get dark => (palette['base'] ?? ui['theme']) != 'light';
@@ -184,9 +188,11 @@ class _Desk extends State<Desk> {
       data = widget.seed ?? await core.open();
       data.putIfAbsent('people', () => [blank('本地')]);
       data.putIfAbsent('ui', () => <String, dynamic>{});
+      ensureLocalProfile();
       if (widget.seed == null) await core.request('save', {'data': data});
       loaded = true;
       if (widget.seed == null) beginUpdateChecks();
+      unawaited(restoreCloudLogin());
     } catch (e) {
       failure = '$e';
     }
