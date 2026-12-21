@@ -297,8 +297,7 @@ class _Desk extends State<Desk> {
   Session? active, editOrigin;
   final cloud = SyncState();
   final updates = UpdateState();
-  J creds = {}, backup = {}, fileDraft = {};
-  bool busy = false;
+  J creds = {}, fileDraft = {};
   @override
   void initState() {
     super.initState();
@@ -378,7 +377,6 @@ class _Desk extends State<Desk> {
     folder = '';
     query = '';
     creds = {};
-    backup = {};
     refresh();
   }
 

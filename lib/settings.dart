@@ -437,41 +437,15 @@ extension _Settings on _Desk {
     );
   }
 
-  Future<void> leaveCloud([J? selected]) async {
+  Future<void> leaveCloud() async {
     final owner = selectedProfile;
     if (hasPendingCloudChanges &&
         !await confirm('退出登录', '未同步的云端修改将从这台设备删除，继续吗？')) {
       return;
     }
     if (mounted && identical(selectedProfile, owner)) {
-      discardCloudProfiles(selected);
+      discardCloudProfiles();
     }
-  }
-
-  Future<void> changeUser(int i) async {
-    final target = people[i];
-    if (hasSessions && !await confirm('切换本地配置', '将断开当前会话，继续吗？')) {
-      return;
-    }
-    if (hasCloudProfile) {
-      await leaveCloud(target);
-      return;
-    }
-    clearSessions();
-    cloud.reset();
-    data['user'] = i;
-    go(4);
-    save();
-  }
-
-  Widget profileChoice() {
-    // Don't switch profiles until changeUser has completed its confirmation.
-    final model = <String, dynamic>{'profile': '${people.indexOf(p)}'};
-    return select(model, 'profile', '', {
-      for (int i = 0; i < people.length; i++)
-        if (!isCloudProfile(people[i]) || identical(people[i], p))
-          '$i': people[i]['name'],
-    }, changed: () => changeUser(int.parse(model['profile'])));
   }
 
   Widget accounts() {
@@ -479,170 +453,79 @@ extension _Settings on _Desk {
     final a = creds;
     a.putIfAbsent('url', () => selectedProfile['sync']['url'] ?? '');
     a.putIfAbsent('account', () => selectedProfile['sync']['account'] ?? '');
-    return split(
-      col([
-        head(L.cloud, '云端同步', [
-          txt(
-            cloud.state.isNotEmpty
-                ? cloud.state
-                : canRestoreCloud
-                ? '待重连'
-                : '未登录',
-            c: linked ? green : muted,
-            fs: 12,
-          ),
-        ]),
-        if (!linked && canRestoreCloud) ...[
-          if (!cloud.busy)
-            btn(L.refreshCw, '重试', restoreCloudLogin, text: true),
-        ] else if (!linked) ...[
-          field(a, 'url', '服务地址', hint: 'https://sync.example.com'),
-          field(a, 'account', '账户'),
-          field(a, 'token', '访问令牌', secret: true),
-          field(a, 'phrase', '加密口令', hint: '至少 12 个字符', secret: true),
-          btn(
-            L.logIn,
-            '登录并同步',
-            cloud.busy ? null : () => loginCloud(a),
-            text: true,
-            primary: true,
-            h: 39,
-          ),
-        ] else ...[
-          for (final pair in [
-            ('服务地址', cloud.url),
-            ('账户', cloud.account),
-            ('云端版本', '${p['sync']['rev'] ?? 0}'),
-            ('加密方式', 'AES-256-GCM'),
-            ('上次同步', p['sync']['at'] ?? '—'),
-          ]) ...[
-            Row(
-              children: [
-                txt(pair.$1, c: muted),
-                gap,
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: txt(pair.$2, lines: 2),
-                  ),
-                ),
-              ],
+    return Align(
+      alignment: Alignment.topLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: col([
+          head(L.cloud, '云端同步', [
+            txt(
+              cloud.state.isNotEmpty
+                  ? cloud.state
+                  : canRestoreCloud
+                  ? '待重连'
+                  : '未登录',
+              c: linked ? green : muted,
+              fs: 12,
             ),
-            Divider(height: 28, color: line),
-          ],
-          if (cloud.conflict != null)
-            pair(
-              btn(L.cloud, '保留云端', () => resolve(false), text: true),
-              btn(L.hardDrive, '保留本地', () => resolve(true), text: true),
-              ratio: 10,
+          ]),
+          if (!linked && canRestoreCloud) ...[
+            if (!cloud.busy)
+              btn(L.refreshCw, '重试', restoreCloudLogin, text: true),
+          ] else if (!linked) ...[
+            field(a, 'url', '服务地址', hint: 'https://sync.example.com'),
+            field(a, 'account', '账户'),
+            field(a, 'token', '访问令牌', secret: true),
+            field(a, 'phrase', '加密口令', hint: '至少 12 个字符', secret: true),
+            btn(
+              L.logIn,
+              '登录并同步',
+              cloud.busy ? null : () => loginCloud(a),
+              text: true,
+              primary: true,
+              h: 39,
             ),
-          if (p['sync']['dirty'] == true &&
-              !cloud.busy &&
-              cloud.conflict == null)
-            btn(L.refreshCw, '重试', uploadCloud, text: true),
-        ],
-        if (hasCloudProfile)
-          btn(L.logOut, '退出登录', () => leaveCloud(), text: true),
-        if (cloud.error.isNotEmpty) ...[
-          gap,
-          txt(cloud.error, c: red, lines: 4),
-        ],
-      ]),
-      col([
-        head(L.hardDrive, '本地配置', [
-          btn(L.plus, '新建配置', () async {
-            final n = (await ask('新建配置', '配置名称'))?.trim();
-            if (n == null || n.isEmpty) return;
-            if (people.any((u) => u['name'] == n)) return toast('配置名称已存在');
-            people.add(blank(n));
-            await changeUser(people.length - 1);
-          }, text: true),
-        ]),
-        profileChoice(),
-        Wrap(
-          spacing: 18,
-          runSpacing: 8,
-          children: [
-            for (int i = 0; i < 3; i++)
+          ] else ...[
+            for (final pair in [
+              ('服务地址', cloud.url),
+              ('账户', cloud.account),
+              ('云端版本', '${p['sync']['rev'] ?? 0}'),
+              ('加密方式', 'AES-256-GCM'),
+              ('上次同步', p['sync']['at'] ?? '—'),
+            ]) ...[
               Row(
-                mainAxisSize: MainAxisSize.min,
                 children: [
-                  ico(navIcons[i]),
+                  txt(pair.$1, c: muted),
                   gap,
-                  txt(
-                    '${navNames[i]}  ${p[collections[i]].where((x) => x["dir"] != true).length}',
-                    c: muted,
-                    fs: 12,
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: txt(pair.$2, lines: 2),
+                    ),
                   ),
                 ],
               ),
-          ],
-        ),
-        Divider(height: 40, color: line),
-        head(L.lockKeyhole, '本地加密备份'),
-        field(backup, 'phrase', '备份口令', hint: '至少 12 个字符', secret: true),
-        Row(
-          children: [
-            Expanded(
-              child: btn(
-                L.download,
-                '导出备份',
-                busy ? null : () => backupFile(false),
-                text: true,
-                chosen: true,
+              Divider(height: 28, color: line),
+            ],
+            if (cloud.conflict != null)
+              pair(
+                btn(L.cloud, '保留云端', () => resolve(false), text: true),
+                btn(L.hardDrive, '保留本地', () => resolve(true), text: true),
+                ratio: 10,
               ),
-            ),
+            if (p['sync']['dirty'] == true &&
+                !cloud.busy &&
+                cloud.conflict == null)
+              btn(L.refreshCw, '重试', uploadCloud, text: true),
+          ],
+          if (hasCloudProfile)
+            btn(L.logOut, '退出登录', () => leaveCloud(), text: true),
+          if (cloud.error.isNotEmpty) ...[
             gap,
-            Expanded(
-              child: btn(
-                L.upload,
-                '导入备份',
-                busy ? null : () => backupFile(true),
-                text: true,
-                chosen: true,
-              ),
-            ),
+            txt(cloud.error, c: red, lines: 4),
           ],
-        ),
-      ]),
+        ]),
+      ),
     );
-  }
-
-  Future<void> backupFile(bool restore) async {
-    final pass = backup['phrase'] ?? '';
-    if (pass.length < 12) return toast('备份口令至少 12 个字符');
-    final owner = p;
-    busy = true;
-    refresh();
-    try {
-      if (restore) {
-        final content = await readDocument('导入加密备份', 8000000);
-        if (content == null) return;
-        final raw = await core.request('unseal', {
-          'box': jsonDecode(content),
-          'phrase': pass,
-        });
-        final restored = validate(raw);
-        if (p != owner || !await confirm('恢复备份', '将替换当前主机、代理和快捷指令，继续吗？')) {
-          return;
-        }
-        p.addAll(restored);
-        save(config: true);
-        toast('备份已恢复');
-      } else {
-        final result = await core.request('seal', {
-          'data': snapshot(),
-          'phrase': pass,
-        });
-        final name = 'vkssh-${DateTime.now().millisecondsSinceEpoch}.json';
-        await saveDocument(name, jsonEncode(result));
-      }
-      backup = {};
-    } catch (e) {
-      toast(e);
-    } finally {
-      busy = false;
-      refresh();
-    }
   }
 }

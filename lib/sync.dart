@@ -221,8 +221,8 @@ extension _Cloud on _Desk {
     ].every((key) => sync[key] is String && sync[key].isNotEmpty);
   }
 
-  void discardCloudProfiles([J? selected]) {
-    final local = selected ?? people[data['localUser']];
+  void discardCloudProfiles() {
+    final local = people[data['localUser']];
     final kept = <J>[
       for (final profile in people)
         if (!isCloudProfile(profile)) profile,

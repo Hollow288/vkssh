@@ -1120,7 +1120,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets(
-    'Credentials, profile cancellation, default linking and direct exit',
+    'Credentials, local default and direct exit',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 720);
       tester.view.devicePixelRatio = 1;
@@ -1229,10 +1229,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await tester.pumpAndSettle();
       await tap(find.byTooltip('菜单'));
       await tap(find.text('账户与同步'));
-      await tap(find.byKey(const ValueKey('choice-profile')));
-      await tap(find.text('第二个配置'));
-      expect(seed['user'], 0);
-      await tap(find.text('取消'));
+      expect(find.byKey(const ValueKey('choice-profile')), findsNothing);
+      expect(find.text('本地配置'), findsNothing);
+      expect(find.text('本地加密备份'), findsNothing);
       expect(seed['user'], 0);
       expect(engine.events, ['connect-$ssh', 'connect-$ftp']);
       await tap(find.byKey(const ValueKey('open-hosts')));
@@ -1688,18 +1687,6 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await shot('settings');
       await tap(find.text('账户与同步'));
       await shot('vault');
-      final profileTrigger = find.byKey(const ValueKey('choice-profile'));
-      await tester.ensureVisible(profileTrigger);
-      await tester.pumpAndSettle();
-      await tap(profileTrigger);
-      final menuRow = find.widgetWithText(MenuItemButton, '个人服务器');
-      expect(
-        tester.getSize(menuRow).width,
-        closeTo(tester.getSize(profileTrigger).width, 1),
-      );
-      await shot('profiles');
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
       await tap(find.text('主机'));
       await tap(find.text('快捷指令'));
       await shot('snippets');
