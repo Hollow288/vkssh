@@ -130,7 +130,7 @@ void main() {
     expect(() => parsePalette(old), throwsFormatException);
   });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.16', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.17', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
@@ -205,7 +205,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     },
     skip: !Platform.isWindows,
   );
-  testWidgets('shows a newer release notice in the top bar', (tester) async {
+  testWidgets('shows a centered newer release capsule in the top bar', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -221,12 +223,32 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.16';
+    desk.updates.version = '0.5.17';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.16';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.17';
     desk.refresh();
     await tester.pump();
-    expect(find.text('更新'), findsOneWidget);
+    final button = find.byKey(const ValueKey('update-notice'));
+    final icon = find.descendant(
+      of: button,
+      matching: find.byIcon(L.circleArrowUp),
+    );
+    final label = find.text('更新 v0.5.17');
+    expect(button, findsOneWidget);
+    expect(icon, findsOneWidget);
+    expect(label, findsOneWidget);
+    final buttonRect = tester.getRect(button);
+    final contentRect = tester
+        .getRect(icon)
+        .expandToInclude(tester.getRect(label));
+    expect((contentRect.center.dx - buttonRect.center.dx).abs(), lessThan(0.5));
+    expect((contentRect.center.dy - buttonRect.center.dy).abs(), lessThan(1.0));
+
+    desk.updates.downloading = true;
+    desk.updates.progress = 0.65;
+    desk.refresh();
+    await tester.pump();
+    expect(find.text('下载中 65%'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
   test('Traffic rate formatting and Y-axis ceiling scale cleanly', () {

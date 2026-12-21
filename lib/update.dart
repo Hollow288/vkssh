@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.5.15';
+const appVersion = '0.5.16';
 const releaseRepository = 'Hollow288/vkssh';
 
 class UpdateState {
@@ -382,13 +382,21 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     if (version == null || updates.url == null || updates.dismissed) {
       return const SizedBox.shrink();
     }
+    const pill = BorderRadius.all(Radius.circular(999));
     final busy = updates.downloading || updates.installing;
     final canAutoInstall = Platform.isWindows && updates.packageUrl != null;
+    final percent = updates.progress == null
+        ? null
+        : (updates.progress! * 100).clamp(0, 100).round();
     final label = updates.installing
         ? '安装中'
         : updates.downloading
-        ? '下载中'
-        : '更新';
+        ? (percent == null
+              ? '下载中'
+              : compact
+              ? '$percent%'
+              : '下载中 $percent%')
+        : (compact ? '更新' : '更新 v$version');
     return Tooltip(
       message: busy
           ? '正在准备更新，请稍候'
@@ -396,35 +404,43 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
           ? '发现新版 v$version，点击自动下载并安装'
           : '发现新版 v$version，点击打开下载页',
       child: Material(
-        color: ink.withValues(alpha: dark ? .10 : .07),
-        borderRadius: radius,
+        color: blue.withValues(alpha: dark ? .15 : .11),
+        borderRadius: pill,
         child: InkWell(
-          borderRadius: radius,
+          borderRadius: pill,
+          hoverColor: blue.withValues(alpha: dark ? .14 : .10),
           onTap: busy
               ? null
               : canAutoInstall
               ? installUpdate
               : openUpdatePage,
           child: Container(
-            height: compact ? 34 : 30,
-            constraints: const BoxConstraints(minWidth: 58),
-            padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
-            decoration: BoxDecoration(borderRadius: radius),
+            key: const ValueKey('update-notice'),
+            height: compact ? 32 : 28,
+            padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 11),
+            decoration: BoxDecoration(
+              borderRadius: pill,
+              border: Border.all(color: blue.withValues(alpha: dark ? .38 : .28)),
+            ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 if (busy)
                   SizedBox(
-                    width: 13,
-                    height: 13,
+                    width: 12.5,
+                    height: 12.5,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
                       value: updates.progress,
                       color: blue,
+                      backgroundColor: blue.withValues(alpha: .22),
                     ),
-                  ),
-                if (busy) space(6),
-                txt(label, c: ink, fs: 12, bold: true),
+                  )
+                else
+                  ico(L.circleArrowUp, c: blue, size: 13.5),
+                space(5),
+                txt(label, c: blue, fs: 12, bold: true),
               ],
             ),
           ),

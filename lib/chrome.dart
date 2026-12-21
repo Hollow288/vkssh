@@ -403,6 +403,7 @@ extension _Chrome on _Desk {
                         tool(L.folderOpen, '文件传输', () => start(null, true)),
                       ],
                       if (updates.available && !updates.dismissed) ...[
+                        space(4),
                         updateNotice(),
                         space(4),
                       ],
@@ -502,6 +503,7 @@ extension _Chrome on _Desk {
                         ),
                       ),
                     if (updates.available && !updates.dismissed) ...[
+                      space(4),
                       updateNotice(),
                       space(4),
                     ],
