@@ -453,10 +453,12 @@ void main() {
     f.network.offline = true;
     await f.open();
     expect(f.cloud.online, isFalse);
+    expect(find.widgetWithText(TextButton, '云端待重连'), findsOneWidget);
     await f.hosts('host-A', 'host-B');
-    await f.close();
+    // Automatic background retry restores cloud login once network returns.
     f.network.offline = false;
-    await f.open();
+    await f.tester.pump(const Duration(seconds: 6));
+    await f.waitForIdle();
     f.checkCloud(1);
     await f.hosts('host-B', 'host-A');
   });

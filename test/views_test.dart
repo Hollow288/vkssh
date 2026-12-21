@@ -8,7 +8,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xterm/xterm.dart' show TerminalView;
+import 'package:xterm/xterm.dart'
+    show
+        CellOffset,
+        Terminal,
+        TerminalMouseButton,
+        TerminalMouseButtonState,
+        TerminalView;
 import 'package:vkssh/main.dart';
 import 'package:vkssh/engine.dart';
 
@@ -110,6 +116,28 @@ class Fixture extends Engine {
   });
 }
 
+class _RecordingMessenger extends BinaryMessenger {
+  final sent = <MethodCall>[];
+  static const _codec = JSONMethodCodec();
+
+  @override
+  // ignore: deprecated_member_use
+  Future<void> handlePlatformMessage(
+    String channel,
+    ByteData? data,
+    ui.PlatformMessageResponseCallback? callback,
+  ) async {}
+
+  @override
+  void setMessageHandler(String channel, MessageHandler? handler) {}
+
+  @override
+  Future<ByteData?>? send(String channel, ByteData? message) async {
+    if (message != null) sent.add(_codec.decodeMethodCall(message));
+    return null;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('vkssh keeps legacy Windows profiles and prefers its own database', () {
@@ -130,7 +158,7 @@ void main() {
     expect(() => parsePalette(old), throwsFormatException);
   });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.17', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.18', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
@@ -223,9 +251,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.17';
+    desk.updates.version = '0.5.18';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.17';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.18';
     desk.refresh();
     await tester.pump();
     final button = find.byKey(const ValueKey('update-notice'));
@@ -233,7 +261,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       of: button,
       matching: find.byIcon(L.circleArrowUp),
     );
-    final label = find.text('更新 v0.5.17');
+    final label = find.text('更新 v0.5.18');
     expect(button, findsOneWidget);
     expect(icon, findsOneWidget);
     expect(label, findsOneWidget);
@@ -251,6 +279,246 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     expect(find.text('下载中 65%'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+  test('WindowsTextInputMessenger patches missing viewId and marked text rect', () async {
+    const codec = JSONMethodCodec();
+    final inner = _RecordingMessenger();
+    final messenger = WindowsTextInputMessenger(inner, resolveViewId: () => 42);
+    final ch = SystemChannels.textInput.name;
+
+    await messenger.send(
+      ch,
+      codec.encodeMethodCall(
+        const MethodCall('TextInput.setClient', [
+          1,
+          {'viewId': null, 'inputType': {'name': 'TextInputType.text'}},
+        ]),
+      ),
+    );
+    await messenger.send(
+      ch,
+      codec.encodeMethodCall(
+        const MethodCall('TextInput.setEditableSizeAndTransform', {
+          'width': -120.0,
+          'height': 0.0,
+          'transform': [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        }),
+      ),
+    );
+    await messenger.send(
+      ch,
+      codec.encodeMethodCall(
+        const MethodCall('TextInput.setCaretRect', {
+          'x': 310.0,
+          'y': 120.0,
+          'width': 8.0,
+          'height': 18.0,
+        }),
+      ),
+    );
+    expect(inner.sent[0].method, 'TextInput.setClient');
+    expect((inner.sent[0].arguments as List)[1]['viewId'], 42);
+    expect(inner.sent[1].method, 'TextInput.setEditableSizeAndTransform');
+    expect(inner.sent[1].arguments['width'], 1.0);
+    expect(inner.sent[1].arguments['height'], 1.0);
+    expect(
+      inner.sent.any(
+        (c) =>
+            c.method == 'TextInput.setMarkedTextRect' &&
+            c.arguments['x'] == 310.0 &&
+            c.arguments['y'] == 120.0,
+      ),
+      isTrue,
+    );
+
+    // Clients that already provide viewId (such as EditableText) pass untouched.
+    inner.sent.clear();
+    await messenger.send(
+      ch,
+      codec.encodeMethodCall(
+        const MethodCall('TextInput.setClient', [
+          2,
+          {'viewId': 7, 'inputType': {'name': 'TextInputType.text'}},
+        ]),
+      ),
+    );
+    await messenger.send(
+      ch,
+      codec.encodeMethodCall(
+        const MethodCall('TextInput.setCaretRect', {
+          'x': 10.0,
+          'y': 20.0,
+          'width': 2.0,
+          'height': 14.0,
+        }),
+      ),
+    );
+    expect((inner.sent[0].arguments as List)[1]['viewId'], 7);
+    expect(
+      inner.sent.any((c) => c.method == 'TextInput.setMarkedTextRect'),
+      isFalse,
+    );
+  });
+  test('DeskMouseHandler emits standard XTerm wheel button IDs 64/65', () {
+    final outputs = <String>[];
+    final term = Terminal(mouseHandler: const DeskMouseHandler())
+      ..onOutput = outputs.add;
+    // Enable normal button+wheel tracking and SGR 1006 mode (like tmux mouse on).
+    term.write('\x1b[?1000h\x1b[?1006h');
+    expect(
+      term.mouseInput(
+        TerminalMouseButton.wheelUp,
+        TerminalMouseButtonState.down,
+        const CellOffset(10, 5),
+      ),
+      isTrue,
+    );
+    expect(
+      term.mouseInput(
+        TerminalMouseButton.wheelDown,
+        TerminalMouseButtonState.down,
+        const CellOffset(10, 5),
+      ),
+      isTrue,
+    );
+    expect(
+      term.mouseInput(
+        TerminalMouseButton.left,
+        TerminalMouseButtonState.down,
+        const CellOffset(10, 5),
+      ),
+      isTrue,
+    );
+    expect(
+      term.mouseInput(
+        TerminalMouseButton.left,
+        TerminalMouseButtonState.up,
+        const CellOffset(10, 5),
+      ),
+      isTrue,
+    );
+    expect(outputs, [
+      '\x1b[<64;11;6M',
+      '\x1b[<65;11;6M',
+      '\x1b[<0;11;6M',
+      '\x1b[<0;11;6m',
+    ]);
+
+    // Normal mode must report exact 1-based row (32 + y, not 32 + y + 1).
+    outputs.clear();
+    term.write('\x1b[?1006l');
+    expect(
+      term.mouseInput(
+        TerminalMouseButton.wheelUp,
+        TerminalMouseButtonState.down,
+        const CellOffset(10, 5),
+      ),
+      isTrue,
+    );
+    expect(outputs, ['\x1b[M`+&']);
+  });
+  testWidgets(
+    'Terminal mouse wheel sends SGR 64/65 with local coordinates in tmux',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final engine = Fixture();
+      final profile = blank('本地');
+      profile['hosts'].add(<String, dynamic>{
+        'name': 'tmux-host',
+        'id': 'tmux1',
+        'ip': '192.0.2.40',
+        'port': 22,
+        'user': 'root',
+        'auth': '密码',
+        'secret': 'fixture',
+        'proxy': 'direct',
+      });
+      await tester.pumpWidget(
+        DeskApp(
+          engine: engine,
+          seed: {
+            'people': [profile],
+            'ui': <String, dynamic>{},
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('SSH 连接').first);
+      await tester.pump(const Duration(milliseconds: 380));
+      await tester.pumpAndSettle();
+      engine.event!({'event': 'ready', 'sid': engine.sid});
+      // Enter alt buffer + enable SGR mouse tracking (tmux set -g mouse on).
+      engine.output('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+      await tester.pumpAndSettle();
+
+      final view = find.byType(TerminalView);
+      final rect = tester.getRect(view);
+      // Monitor sidebar is open on the left, so global x > 200 while local x is 16.
+      expect(rect.left, greaterThan(200));
+      final probe = rect.topLeft + const Offset(16, 20);
+      engine.writes.clear();
+
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: probe,
+          scrollDelta: const Offset(0, -100),
+        ),
+      );
+      await tester.pump();
+      expect(engine.writes, isNotEmpty);
+      final upMatch = RegExp(r'^\x1b\[<64;(\d+);(\d+)M$').firstMatch(
+        engine.writes.first,
+      );
+      expect(upMatch, isNotNull, reason: 'Got ${engine.writes}');
+      // Local x=16 should map to a small column (< 10), not global x > 200.
+      expect(int.parse(upMatch!.group(1)!), lessThan(10));
+      expect(int.parse(upMatch.group(2)!), lessThan(5));
+
+      engine.writes.clear();
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: probe,
+          scrollDelta: const Offset(0, 100),
+        ),
+      );
+      await tester.pump();
+      expect(engine.writes, isNotEmpty);
+      expect(engine.writes.first, matches(RegExp(r'^\x1b\[<65;\d+;\d+M$')));
+
+      // Disable mouse mode in alt buffer -> wheel falls back to arrow keys.
+      engine.output('\x1b[?1000l');
+      await tester.pump();
+      engine.writes.clear();
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: probe,
+          scrollDelta: const Offset(0, -100),
+        ),
+      );
+      await tester.pump();
+      expect(engine.writes, isNotEmpty);
+      expect(engine.writes.first, '\x1b[A');
+
+      // IME process key must never be swallowed by hardwareInput.
+      engine.writes.clear();
+      final termWidget = tester.widget<TerminalView>(view);
+      final processResult = termWidget.onKeyEvent!(
+        termWidget.focusNode!,
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.keyN,
+          logicalKey: LogicalKeyboardKey.process,
+          character: 'n',
+          timeStamp: Duration.zero,
+        ),
+      );
+      expect(processResult, KeyEventResult.ignored);
+      expect(engine.writes, isEmpty);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
   test('Traffic rate formatting and Y-axis ceiling scale cleanly', () {
     expect(formatTrafficRate(0), (value: '0.0', unit: 'KB/s', shortUnit: 'K'));
     expect(formatTrafficRate(2.5 / 1024), (

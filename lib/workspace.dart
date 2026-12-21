@@ -211,10 +211,70 @@ class DeskInputHandler implements TerminalInputHandler {
   }
 }
 
+// xterm 4.0 encodes wheelUp/wheelDown as 68/69 (64+4/64+5), which sets the
+// Shift modifier bit and breaks tmux/vim mouse wheel handling. Report standard
+// XTerm button IDs (64/65/66/67) and accurate 1-based rows in all modes.
+class DeskMouseHandler implements TerminalMouseHandler {
+  const DeskMouseHandler();
+
+  static int _buttonCode(TerminalMouseButton button) => switch (button) {
+    TerminalMouseButton.left => 0,
+    TerminalMouseButton.middle => 1,
+    TerminalMouseButton.right => 2,
+    TerminalMouseButton.wheelUp => 64,
+    TerminalMouseButton.wheelDown => 65,
+    TerminalMouseButton.wheelLeft => 66,
+    TerminalMouseButton.wheelRight => 67,
+  };
+
+  @override
+  String? call(TerminalMouseEvent event) {
+    final mode = event.state.mouseMode;
+    if (mode == MouseMode.none) return null;
+    if (mode == MouseMode.clickOnly) {
+      if (event.buttonState != TerminalMouseButtonState.down ||
+          event.button.isWheel) {
+        return null;
+      }
+    } else if (event.button.isWheel &&
+        event.buttonState == TerminalMouseButtonState.up) {
+      return null;
+    }
+    final code = _buttonCode(event.button);
+    final x = event.position.x + 1;
+    final y = event.position.y + 1;
+    switch (event.state.mouseReportMode) {
+      case MouseReportMode.sgr:
+        final suffix = event.buttonState == TerminalMouseButtonState.down
+            ? 'M'
+            : 'm';
+        return '\x1b[<$code;$x;$y$suffix';
+      case MouseReportMode.urxvt:
+        final id =
+            32 + (event.buttonState == TerminalMouseButtonState.up ? 3 : code);
+        return '\x1b[$id;$x;${y}M';
+      case MouseReportMode.normal:
+      case MouseReportMode.utf:
+        final id = event.buttonState == TerminalMouseButtonState.up ? 3 : code;
+        final btn = String.fromCharCode(32 + id);
+        final limit = event.state.mouseReportMode == MouseReportMode.normal
+            ? 223
+            : 2015;
+        final col = x > limit ? '\x00' : String.fromCharCode(32 + x);
+        final row = y > limit ? '\x00' : String.fromCharCode(32 + y);
+        return '\x1b[M$btn$col$row';
+    }
+  }
+}
+
 class Session {
   Session(this.id, this.host, this.ftp) {
     inputHandler = DeskInputHandler(this);
-    term = Terminal(maxLines: 5000, inputHandler: inputHandler);
+    term = Terminal(
+      maxLines: 5000,
+      inputHandler: inputHandler,
+      mouseHandler: const DeskMouseHandler(),
+    );
   }
   final int id;
   final J host;
@@ -238,8 +298,10 @@ class Session {
     }
   }
 
+  double wheelCarry = 0;
+
   // xterm delegates to this callback only outside of IME composition.
-  // Leave navigation, control sequences, shortcuts and dead keys to xterm.
+  // Leave navigation, control sequences, shortcuts, IME process keys and dead keys to xterm.
   KeyEventResult hardwareInput(FocusNode node, KeyEvent event) {
     final keys = HardwareKeyboard.instance;
     final value = event.character;
@@ -247,6 +309,7 @@ class Session {
         !ready ||
         !node.hasPrimaryFocus ||
         event is KeyUpEvent ||
+        event.logicalKey == LogicalKeyboardKey.process ||
         ctrlMod.active ||
         altMod.active ||
         keys.isControlPressed ||
@@ -837,6 +900,60 @@ extension _Workspace on _Desk {
     );
   }
 
+  void handleTerminalWheel(Session s, PointerScrollEvent event) {
+    final dy = event.scrollDelta.dy;
+    if (!s.ready || dy == 0) return;
+    final state = s.terminalKey.currentState;
+    if (state == null) return;
+    final render = state.renderTerminal;
+    final lineHeight = math.max(12.0, render.lineHeight);
+    final mouseReporting = s.term.mouseMode != MouseMode.none;
+    // Standard mouse reporting expects one wheel event per physical wheel
+    // detent (60-120 logical px on Windows), while alt-buffer arrow fallback
+    // scrolls roughly 3 lines per detent.
+    final step = mouseReporting ? 100.0 : math.max(24.0, lineHeight * 1.6);
+    if ((s.wheelCarry > 0) != (dy > 0)) s.wheelCarry = 0;
+    int ticks;
+    if (dy.abs() >= 40) {
+      s.wheelCarry = 0;
+      final count = (dy.abs() / step).round().clamp(1, 6);
+      ticks = dy < 0 ? -count : count;
+    } else {
+      s.wheelCarry += dy;
+      ticks = (s.wheelCarry / step).truncate();
+      if (ticks == 0) return;
+      s.wheelCarry -= ticks * step;
+    }
+    final local = render.globalToLocal(event.position);
+    final cellSize = render.cellSize;
+    final col = cellSize.width > 0
+        ? (local.dx ~/ cellSize.width)
+              .clamp(0, math.max(0, s.term.viewWidth - 1))
+              .toInt()
+        : 0;
+    final row = cellSize.height > 0
+        ? (local.dy ~/ cellSize.height)
+              .clamp(0, math.max(0, s.term.viewHeight - 1))
+              .toInt()
+        : 0;
+    final cell = CellOffset(col, row);
+    final up = ticks < 0;
+    final button = up
+        ? TerminalMouseButton.wheelUp
+        : TerminalMouseButton.wheelDown;
+    final key = up ? TerminalKey.arrowUp : TerminalKey.arrowDown;
+    for (var i = 0; i < ticks.abs(); i++) {
+      final sent = s.term.mouseInput(
+        button,
+        TerminalMouseButtonState.down,
+        cell,
+      );
+      if (!sent && s.term.isUsingAltBuffer) {
+        s.term.keyInput(key);
+      }
+    }
+  }
+
   Widget workspace(Session s) {
     if (s.ftp) return transferView(s);
     final showSide = !compact && s.monitor;
@@ -917,6 +1034,29 @@ extension _Workspace on _Desk {
                                     height: compact ? 1.15 : 1.28,
                                   ),
                                   deleteDetection: compact,
+                                ),
+                                Positioned.fill(
+                                  child: Listener(
+                                    key: const ValueKey('terminal-wheel'),
+                                    behavior: HitTestBehavior.translucent,
+                                    onPointerSignal: (event) {
+                                      if (event is PointerScrollEvent &&
+                                          event.scrollDelta.dy != 0 &&
+                                          s.ready &&
+                                          (s.term.mouseMode != MouseMode.none ||
+                                              s.term.isUsingAltBuffer)) {
+                                        GestureBinding
+                                            .instance
+                                            .pointerSignalResolver
+                                            .register(
+                                              event,
+                                              (_) =>
+                                                  handleTerminalWheel(s, event),
+                                            );
+                                      }
+                                    },
+                                    child: const SizedBox.expand(),
+                                  ),
                                 ),
                                 if (!s.ready)
                                   ColoredBox(

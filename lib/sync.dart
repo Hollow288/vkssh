@@ -1,7 +1,7 @@
 part of 'main.dart';
 
 class SyncState {
-  int generation = 0, seq = 0;
+  int generation = 0, seq = 0, restoreAttempts = 0;
   bool busy = false, online = false;
   String state = '',
       error = '',
@@ -11,12 +11,15 @@ class SyncState {
       account = '';
   J? conflict;
   HttpClient? client;
-  Timer? timer;
+  Timer? timer, restoreTimer;
   void reset() {
     generation++;
     client?.close(force: true);
     client = null;
     timer?.cancel();
+    timer = null;
+    restoreTimer?.cancel();
+    restoreTimer = null;
     token = phrase = url = account = error = state = '';
     conflict = null;
     busy = online = false;
@@ -233,6 +236,25 @@ extension _Cloud on _Desk {
     save();
   }
 
+  void scheduleCloudRestoreRetry() {
+    if (!canRestoreCloud || cloud.online || cloud.busy) return;
+    const delays = [5, 15, 30];
+    final delay = delays[math.min(cloud.restoreAttempts, delays.length - 1)];
+    if (cloud.restoreAttempts < delays.length) cloud.restoreAttempts++;
+    cloud.restoreTimer?.cancel();
+    cloud.restoreTimer = Timer(Duration(seconds: delay), () {
+      cloud.restoreTimer = null;
+      if (!mounted || !canRestoreCloud || cloud.online || cloud.busy) {
+        return;
+      }
+      if (hasSessions || draft != null) {
+        scheduleCloudRestoreRetry();
+        return;
+      }
+      unawaited(restoreCloudLogin());
+    });
+  }
+
   Future<void> restoreCloudLogin() async {
     if (canRestoreCloud) {
       await loginCloud(selectedProfile['sync'], restoring: true);
@@ -286,6 +308,7 @@ extension _Cloud on _Desk {
         if (!await confirm('切换到云端配置', '将断开当前会话并关闭编辑，继续吗？')) {
           if (epoch == cloud.generation) {
             cloud.reset();
+            if (restoring) scheduleCloudRestoreRetry();
             refresh();
           }
           return;
@@ -300,6 +323,7 @@ extension _Cloud on _Desk {
       if (target == null) people.add(profile);
       data['user'] = people.indexOf(profile);
       cloud.online = true;
+      cloud.restoreAttempts = 0;
       go(page);
       if (rev == 0 || saved['rev'] == rev && saved['dirty'] == true) {
         push = true;
@@ -321,6 +345,7 @@ extension _Cloud on _Desk {
         } else {
           cloud.reset();
           cloud.error = restoring ? '自动登录失败 · $e' : '$e';
+          if (restoring) scheduleCloudRestoreRetry();
           refresh();
         }
       }

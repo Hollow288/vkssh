@@ -496,6 +496,8 @@ extension _Chrome on _Desk {
                           L.userRound,
                           cloud.online && cloud.account.isNotEmpty
                               ? cloud.account
+                              : canRestoreCloud
+                              ? (cloud.busy ? '恢复登录中' : '云端待重连')
                               : p['name'],
                           () => go(4),
                           text: true,
@@ -581,10 +583,14 @@ extension _Chrome on _Desk {
               ],
             ),
           ),
-          if (s == null && cloud.state.isNotEmpty) ...[
+          if (s == null && (cloud.state.isNotEmpty || canRestoreCloud)) ...[
             InkWell(
               onTap: () => go(4),
-              child: txt(cloud.state, fs: 11.5, c: green),
+              child: txt(
+                cloud.state.isNotEmpty ? cloud.state : '云端待重连',
+                fs: 11.5,
+                c: cloud.state.isNotEmpty ? green : warn,
+              ),
             ),
             space(14),
           ],

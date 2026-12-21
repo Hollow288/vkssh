@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, PlatformDispatcher;
 import 'dart:ui' as ui_image show ImageDescriptor, ImmutableBuffer, Image;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -64,8 +64,141 @@ J blank(String name) => {
   'known': <String, dynamic>{},
   'sync': <String, dynamic>{},
 };
+// Flutter 3.50+ on Windows rejects TextInput.setClient when viewId is null,
+// which breaks xterm's CustomTextEdit for CJK IME composition and commits.
+// Patch missing viewId and forward caret rects to TextInput.setMarkedTextRect
+// so native IME candidate windows track the terminal cursor cleanly.
+class WindowsTextInputMessenger extends BinaryMessenger {
+  WindowsTextInputMessenger(this._inner, {int Function()? resolveViewId})
+    : _resolveViewId = resolveViewId ?? _defaultWindowsViewId;
+
+  final BinaryMessenger _inner;
+  final int Function() _resolveViewId;
+  int? _patchedClient;
+  static const _codec = JSONMethodCodec();
+
+  static int _defaultWindowsViewId() =>
+      PlatformDispatcher.instance.implicitView?.viewId ??
+      PlatformDispatcher.instance.views.firstOrNull?.viewId ??
+      0;
+
+  @override
+  // ignore: deprecated_member_use
+  Future<void> handlePlatformMessage(
+    String channel,
+    ByteData? data,
+    PlatformMessageResponseCallback? callback,
+  ) =>
+      // ignore: deprecated_member_use
+      _inner.handlePlatformMessage(channel, data, callback);
+
+  @override
+  void setMessageHandler(String channel, MessageHandler? handler) =>
+      _inner.setMessageHandler(channel, handler);
+
+  @override
+  Future<ByteData?>? send(String channel, ByteData? message) {
+    if (channel != SystemChannels.textInput.name || message == null) {
+      return _inner.send(channel, message);
+    }
+    MethodCall call;
+    try {
+      call = _codec.decodeMethodCall(message);
+    } catch (_) {
+      return _inner.send(channel, message);
+    }
+    switch (call.method) {
+      case 'TextInput.setClient':
+        final args = call.arguments;
+        if (args is List && args.length >= 2 && args[1] is Map) {
+          final config = Map<String, dynamic>.from(args[1] as Map);
+          if (config['viewId'] == null) {
+            config['viewId'] = _resolveViewId();
+            _patchedClient = args[0] is int ? args[0] as int : null;
+            final next = List<dynamic>.from(args)..[1] = config;
+            return _inner.send(
+              channel,
+              _codec.encodeMethodCall(MethodCall(call.method, next)),
+            );
+          }
+          _patchedClient = null;
+        }
+        return _inner.send(channel, message);
+      case 'TextInput.clearClient':
+        _patchedClient = null;
+        return _inner.send(channel, message);
+      case 'TextInput.setEditableSizeAndTransform':
+        if (_patchedClient != null && call.arguments is Map) {
+          final map = Map<String, dynamic>.from(call.arguments as Map);
+          final w = (map['width'] as num?)?.toDouble() ?? 1.0;
+          final h = (map['height'] as num?)?.toDouble() ?? 1.0;
+          map['width'] = w.isFinite && w >= 1.0 ? w : 1.0;
+          map['height'] = h.isFinite && h >= 1.0 ? h : 1.0;
+          return _inner.send(
+            channel,
+            _codec.encodeMethodCall(MethodCall(call.method, map)),
+          );
+        }
+        return _inner.send(channel, message);
+      case 'TextInput.setCaretRect':
+        if (_patchedClient != null && call.arguments is Map) {
+          final map = Map<String, dynamic>.from(call.arguments as Map);
+          final x = (map['x'] as num?)?.toDouble();
+          final y = (map['y'] as num?)?.toDouble();
+          final w = (map['width'] as num?)?.toDouble();
+          final h = (map['height'] as num?)?.toDouble();
+          if (x != null &&
+              y != null &&
+              w != null &&
+              h != null &&
+              x.isFinite &&
+              y.isFinite &&
+              w.isFinite &&
+              h.isFinite &&
+              w >= 0 &&
+              h >= 0) {
+            unawaited(
+              _inner.send(
+                channel,
+                _codec.encodeMethodCall(
+                  MethodCall('TextInput.setMarkedTextRect', {
+                    'x': x,
+                    'y': y,
+                    'width': w,
+                    'height': h,
+                  }),
+                ),
+              ),
+            );
+          }
+        }
+        return _inner.send(channel, message);
+      default:
+        return _inner.send(channel, message);
+    }
+  }
+}
+
+class DeskBinding extends WidgetsFlutterBinding {
+  static bool _ready = false;
+  static WidgetsBinding ensureInitialized() {
+    if (!_ready) {
+      _ready = true;
+      DeskBinding();
+    }
+    return WidgetsBinding.instance;
+  }
+
+  @override
+  BinaryMessenger createBinaryMessenger() {
+    final base = super.createBinaryMessenger();
+    if (!Platform.isWindows) return base;
+    return WindowsTextInputMessenger(base);
+  }
+}
+
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
+  DeskBinding.ensureInitialized();
   runApp(const DeskApp());
 }
 
