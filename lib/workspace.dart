@@ -421,7 +421,7 @@ extension _Workspace on _Desk {
   void selectSession(Session s) {
     active = s;
     editOrigin = null;
-    draft = null;
+    closeDraft(immediate: true);
     refresh();
     if (!compact && !s.ftp) {
       WidgetsBinding.instance.addPostFrameCallback((_) {

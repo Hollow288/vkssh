@@ -38,9 +38,10 @@ extension _Library on _Desk {
 
   void finishEdit({bool saved = false}) {
     final origin = editOrigin;
-    draft = null;
+    final returning = origin != null && sessions.contains(origin);
+    closeDraft(immediate: returning);
     editOrigin = null;
-    if (origin != null && sessions.contains(origin)) {
+    if (returning) {
       if (page == 2 && saved) origin.snippetFolder = folder;
       selectSession(origin);
     } else {
@@ -69,7 +70,32 @@ extension _Library on _Desk {
           };
     draftNo++;
     advanced = false;
+    if (compact) {
+      editorAnim.value = 1;
+    } else {
+      editorAnim.forward();
+    }
     refresh();
+  }
+
+  void tapRecord(J x) {
+    if (page == 0) {
+      final id = x['id'] as String?;
+      if (id != null && _lastHostTapId == id) {
+        _hostTapTimer?.cancel();
+        _hostTapTimer = null;
+        _lastHostTapId = null;
+        start(x, false);
+        return;
+      }
+      _lastHostTapId = id;
+      _hostTapTimer?.cancel();
+      _hostTapTimer = Timer(const Duration(milliseconds: 320), () {
+        _lastHostTapId = null;
+        _hostTapTimer = null;
+      });
+    }
+    edit(x);
   }
 
   double get fieldHeight => compact ? 42 : 36;
@@ -672,7 +698,7 @@ extension _Library on _Desk {
     }
     collection.removeWhere((x) => ids.contains(x['id']));
     if (ids.contains(draft?['id'])) {
-      draft = null;
+      closeDraft();
       editOrigin = null;
     } else if (section == 2 &&
         draft != null &&
@@ -760,7 +786,7 @@ extension _Library on _Desk {
     } else {
       records[i] = d;
     }
-    draft = null;
+    closeDraft(immediate: connect || editOrigin != null);
     group = '';
     query = '';
     if (page == 2) folder = d['parent'];
@@ -825,8 +851,7 @@ extension _Library on _Desk {
         // Size against the full library. Opening the editor may wrap cards
         // onto a new row, but must not stretch them to fill the gap.
         final available = b.maxWidth - 2 * pad;
-        final base =
-            available + (!compact && draft != null ? editorWidth : 0.0);
+        final base = available + currentEditorWidth;
         const spacing = 10.0;
         final initialCount = math.max(1, ((base + spacing) / 296).floor());
         final cardWidth = grid && !compact
@@ -1025,8 +1050,7 @@ extension _Library on _Desk {
       ),
       child: InkWell(
         borderRadius: radius,
-        onTap: () => edit(x),
-        onDoubleTap: page == 0 ? () => start(x, false) : null,
+        onTap: () => tapRecord(x),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(

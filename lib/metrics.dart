@@ -768,7 +768,13 @@ extension _Monitoring on _Desk {
             if (sheet)
               SizedBox(height: 82, child: chart)
             else
-              Expanded(child: chart),
+              Flexible(
+                child: ConstrainedBox(
+                  key: const ValueKey('traffic-chart-box'),
+                  constraints: const BoxConstraints(maxHeight: 132),
+                  child: chart,
+                ),
+              ),
             space(5),
             Row(
               children: [

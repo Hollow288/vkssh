@@ -229,7 +229,7 @@ class Desk extends StatefulWidget {
   State<Desk> createState() => _Desk();
 }
 
-class _Desk extends State<Desk> {
+class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   late final Engine core = widget.engine ?? Engine();
   J data = {};
   bool loaded = false;
@@ -283,6 +283,13 @@ class _Desk extends State<Desk> {
   String group = '', folder = '', query = '';
   J? draft;
   int draftNo = 0;
+  Widget? _closingEditor;
+  String? _lastHostTapId;
+  Timer? _hostTapTimer;
+  late final AnimationController editorAnim;
+  late final CurvedAnimation editorCurve;
+  double get currentEditorWidth =>
+      !compact ? editorWidth * editorCurve.value : 0.0;
   final terminals = <Session>[];
   Session? transfer;
   Iterable<Session> get sessions => [...terminals, ?transfer];
@@ -301,6 +308,22 @@ class _Desk extends State<Desk> {
   @override
   void initState() {
     super.initState();
+    editorAnim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+      reverseDuration: const Duration(milliseconds: 180),
+    );
+    editorCurve = CurvedAnimation(
+      parent: editorAnim,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    editorAnim.addStatusListener((status) {
+      if (status == AnimationStatus.dismissed && draft == null) {
+        _closingEditor = null;
+        refresh();
+      }
+    });
     FocusManager.instance.addEarlyKeyEventHandler(menuShortcut);
     if (core.desktopWindow) {
       exitListener = AppLifecycleListener(
@@ -368,11 +391,24 @@ class _Desk extends State<Desk> {
     refresh();
   }
 
+  void closeDraft({bool immediate = false}) {
+    draft = null;
+    _hostTapTimer?.cancel();
+    _hostTapTimer = null;
+    _lastHostTapId = null;
+    if (immediate || compact) {
+      editorAnim.value = 0;
+      _closingEditor = null;
+    } else if (editorAnim.value > 0) {
+      editorAnim.reverse();
+    }
+  }
+
   void go(int i) {
     active = null;
     editOrigin = null;
     page = i;
-    draft = null;
+    closeDraft(immediate: i >= 3);
     group = '';
     folder = '';
     query = '';
@@ -395,6 +431,9 @@ class _Desk extends State<Desk> {
     exitListener?.dispose();
     if (core.desktopWindow) platform.setMethodCallHandler(null);
     FocusManager.instance.removeEarlyKeyEventHandler(menuShortcut);
+    _hostTapTimer?.cancel();
+    editorCurve.dispose();
+    editorAnim.dispose();
     tabScroll.dispose();
     cloud.reset();
     updates.dispose();
@@ -512,7 +551,7 @@ class _Desk extends State<Desk> {
 
   List<(String, IconData, VoidCallback)> sessionMenu() => [
     for (final s in terminals)
-      (s.title, L.squareTerminal, () => selectSession(s)),
+      (tabTitle(s), L.squareTerminal, () => selectSession(s)),
     ('主机', L.server, () => go(0)),
     ('SFTP', L.folderOpen, () => start(null, true)),
     if (active case final s? when !s.ftp)
@@ -701,18 +740,63 @@ class _Desk extends State<Desk> {
                         ? workspace(active!)
                         : compact && draft != null
                         ? editor()
-                        : Flex(
-                            direction: compact
-                                ? Axis.vertical
-                                : Axis.horizontal,
-                            children: [
-                              navigation(),
-                              Expanded(
-                                child: page < 3 ? library() : settings(),
-                              ),
-                              if (draft != null)
-                                SizedBox(width: editorWidth, child: editor()),
-                            ],
+                        : Builder(
+                            builder: (_) {
+                              final editorWidget = !compact && draft != null
+                                  ? (_closingEditor = editor())
+                                  : _closingEditor;
+                              final width = editorWidth;
+                              return AnimatedBuilder(
+                                animation: editorCurve,
+                                builder: (_, _) {
+                                  final t = editorCurve.value;
+                                  final showPanel =
+                                      !compact &&
+                                      editorWidget != null &&
+                                      (draft != null || t > 0);
+                                  final panelWidth = width * t;
+                                  return Flex(
+                                    direction: compact
+                                        ? Axis.vertical
+                                        : Axis.horizontal,
+                                    children: [
+                                      navigation(),
+                                      Expanded(
+                                        child: page < 3
+                                            ? library()
+                                            : settings(),
+                                      ),
+                                      if (showPanel)
+                                        SizedBox(
+                                          key: const ValueKey(
+                                            'editor-drawer-slot',
+                                          ),
+                                          width: panelWidth,
+                                          child: ClipRect(
+                                            child: OverflowBox(
+                                              alignment: Alignment.centerLeft,
+                                              minWidth: width,
+                                              maxWidth: width,
+                                              child: IgnorePointer(
+                                                ignoring: draft == null,
+                                                child: ExcludeFocus(
+                                                  excluding: draft == null,
+                                                  child: Opacity(
+                                                    opacity: t.clamp(0.0, 1.0),
+                                                    child: RepaintBoundary(
+                                                      child: editorWidget,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  );
+                                },
+                              );
+                            },
                           ),
                   ),
                   if (!compact) statusBar(),

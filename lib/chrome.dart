@@ -100,8 +100,17 @@ extension _Chrome on _Desk {
     );
   }
 
+  String tabTitle(Session s) {
+    final base = s.title;
+    final same = terminals.where((t) => t.title == base).toList();
+    if (same.length <= 1) return base;
+    final index = same.indexOf(s);
+    return index < 0 ? base : '$base (${index + 1})';
+  }
+
   Widget sessionTab(Session s, double width, bool fixed) {
     final current = active == s;
+    final label = tabTitle(s);
     return Material(
       key: s.tabKey,
       color: current ? selectedFill : ink.withValues(alpha: .05),
@@ -118,31 +127,45 @@ extension _Chrome on _Desk {
           padding: EdgeInsets.only(left: wide ? 13 : 9, right: 5),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: s.ready
-                      ? const Color(0xff20a57d)
-                      : s.status == '正在连接'
-                      ? warn
-                      : red,
-                ),
-              ),
-              space(9),
               Flexible(
                 fit: fixed ? FlexFit.tight : FlexFit.loose,
-                child: Tooltip(
-                  message: s.title,
-                  child: txt(s.title, c: current ? ink : muted, bold: current),
+                child: Padding(
+                  padding: EdgeInsets.only(right: wide ? 15 : 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: s.ready
+                              ? const Color(0xff20a57d)
+                              : s.status == '正在连接'
+                              ? warn
+                              : red,
+                        ),
+                      ),
+                      space(9),
+                      Flexible(
+                        child: Tooltip(
+                          message: label,
+                          child: txt(
+                            label,
+                            c: current ? ink : muted,
+                            bold: current,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              space(wide ? 15 : 8),
               tool(
                 L.x,
-                '关闭 ${s.title}',
+                '关闭 $label',
                 () => closeSession(s),
                 width: 22,
                 h: 22,
@@ -390,7 +413,9 @@ extension _Chrome on _Desk {
                                     ),
                                     gap,
                                   ],
-                                  Flexible(child: txt(s.title, bold: true)),
+                                  Flexible(
+                                    child: txt(tabTitle(s), bold: true),
+                                  ),
                                   space(5),
                                   ico(L.chevronDown, size: 14),
                                 ],

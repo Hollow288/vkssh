@@ -614,10 +614,27 @@ extension _Transfer on _Desk {
                     horizontal: 18,
                     vertical: 10,
                   ),
-                  child: txt(
-                    '${s.title} · ${s.status}',
-                    c: pending ? muted : red,
-                    lines: 3,
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: txt(
+                          '${s.title} · ${s.status}',
+                          c: pending ? muted : red,
+                          lines: 3,
+                        ),
+                      ),
+                      if (pending) ...[
+                        space(8),
+                        SizedBox.square(
+                          key: const ValueKey('sftp-connecting-spinner'),
+                          dimension: 13,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: green,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               for (final h in hosts)

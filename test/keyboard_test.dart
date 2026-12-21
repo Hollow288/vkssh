@@ -55,10 +55,10 @@ void main() {
           tester.widget<TextButton>(button).onPressed != null;
     }
 
-    Future<void> tap(Finder f) async {
+    Future<void> tap(Finder f, {bool settle = true}) async {
       await tester.tap(f.first);
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.pumpAndSettle();
+      if (settle) await tester.pumpAndSettle();
     }
 
     Future<void> fileAction(Finder row, String action) async {
@@ -156,7 +156,7 @@ void main() {
       await waitFor(() => find.text('a.txt').evaluate().isNotEmpty);
       await tap(find.byTooltip('全选'));
       expect(find.textContaining('已选 2'), findsOneWidget);
-      await tap(find.text('Keyboard').last);
+      await tap(find.text('Keyboard').last, settle: false);
       await waitFor(() => find.text('demo').evaluate().isNotEmpty);
       expect(find.textContaining('已选 2'), findsOneWidget);
       await tap(find.text('上传'));
@@ -227,11 +227,11 @@ void main() {
       // Drive the actual Dart -> DLL -> SSH permission prompt, and return a
       // synthetic test response unrelated to the SSH authentication secret.
       await tap(find.text('主机'));
-      await tap(find.byTooltip('SFTP 连接').last);
+      await tap(find.byTooltip('SFTP 连接').last, settle: false);
       await waitFor(() => find.text('sudo 密码（仅本次）').evaluate().isNotEmpty);
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.enterText(find.byType(TextFormField).last, 'fixture-answer');
-      await tap(find.text('确认'));
+      await tap(find.text('确认'), settle: false);
       await waitFor(() => find.text('readme.txt').evaluate().isNotEmpty);
       expect(find.text('prompt → root (sudo)'), findsOneWidget);
       await doubleTap('readme.txt');
@@ -261,7 +261,7 @@ void main() {
       expect(jsonEncode(profile), isNot(contains('fixture-answer')));
       await tap(find.byTooltip('断开 SFTP'));
       profile['hosts'][1]['sudoPassword'] = 'fixture-answer';
-      await tap(find.text('SFTP fixture'));
+      await tap(find.text('SFTP fixture'), settle: false);
       await waitFor(
         () => find.text('prompt → root (sudo)').evaluate().isNotEmpty,
       );

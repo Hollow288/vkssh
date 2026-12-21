@@ -66,7 +66,7 @@ extension _Snippets on _Desk {
         resumeInput(s);
       } else {
         folder = dest;
-        draft = null;
+        closeDraft();
         editOrigin = null;
       }
       refresh();
