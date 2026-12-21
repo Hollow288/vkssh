@@ -3,7 +3,13 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui' show AppExitResponse, PlatformDispatcher;
+import 'dart:ui'
+    show
+        AppExitResponse,
+        Paragraph,
+        ParagraphBuilder,
+        ParagraphConstraints,
+        PlatformDispatcher;
 import 'dart:ui' as ui_image show ImageDescriptor, ImmutableBuffer, Image;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';

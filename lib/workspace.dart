@@ -267,6 +267,10 @@ class DeskMouseHandler implements TerminalMouseHandler {
   }
 }
 
+class _ItalicSignal extends ChangeNotifier {
+  void ping() => notifyListeners();
+}
+
 class Session {
   Session(this.id, this.host, this.ftp) {
     inputHandler = DeskInputHandler(this);
@@ -275,6 +279,9 @@ class Session {
       inputHandler: inputHandler,
       mouseHandler: const DeskMouseHandler(),
     );
+    term.addListener(italicRepaint.ping);
+    scroll.addListener(italicRepaint.ping);
+    controller.addListener(italicRepaint.ping);
   }
   final int id;
   final J host;
@@ -287,6 +294,8 @@ class Session {
   final focus = FocusNode();
   final terminalKey = GlobalKey<TerminalViewState>();
   final scroll = ScrollController();
+  final italicCache = TerminalItalicCache();
+  final italicRepaint = _ItalicSignal();
   final ctrlMod = ModifierState();
   final altMod = ModifierState();
   bool get ctrl => ctrlMod.active;
@@ -359,7 +368,12 @@ class Session {
     ctrlMod.reset();
     altMod.reset();
     if (host.isNotEmpty) core.send('close', {'sid': id});
+    term.removeListener(italicRepaint.ping);
+    scroll.removeListener(italicRepaint.ping);
+    controller.removeListener(italicRepaint.ping);
+    italicRepaint.dispose();
     metrics.dispose();
+    italicCache.clear();
     controller.dispose();
     scroll.dispose();
     focus.dispose();
@@ -997,88 +1011,137 @@ extension _Workspace on _Desk {
                         Expanded(
                           child: ColoredBox(
                             color: black,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                TerminalView(
-                                  s.term,
-                                  key: s.terminalKey,
-                                  controller: s.controller,
-                                  focusNode: s.focus,
-                                  scrollController: s.scroll,
-                                  onKeyEvent: s.hardwareInput,
-                                  onSecondaryTapUp: (_, _) => pasteTerminal(s),
-                                  shortcuts: {
-                                    ...defaultTerminalShortcuts,
-                                    const SingleActivator(
-                                      LogicalKeyboardKey.keyV,
-                                      control: true,
-                                      shift: true,
-                                    ): const PasteTextIntent(
-                                      SelectionChangedCause.keyboard,
+                            child: Builder(
+                              builder: (context) {
+                                final termTheme = terminalTheme();
+                                final termPadding = compact
+                                    ? const EdgeInsets.fromLTRB(6, 3, 1, 2)
+                                    : const EdgeInsets.fromLTRB(8, 4, 9, 2);
+                                final termStyle = DeskTerminalStyle(
+                                  fontSize: size,
+                                  fontFamily: font,
+                                  height: compact ? 1.15 : 1.28,
+                                );
+                                return Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    TerminalView(
+                                      s.term,
+                                      key: s.terminalKey,
+                                      controller: s.controller,
+                                      focusNode: s.focus,
+                                      scrollController: s.scroll,
+                                      onKeyEvent: s.hardwareInput,
+                                      onSecondaryTapUp: (_, _) =>
+                                          pasteTerminal(s),
+                                      shortcuts: {
+                                        ...defaultTerminalShortcuts,
+                                        const SingleActivator(
+                                          LogicalKeyboardKey.keyV,
+                                          control: true,
+                                          shift: true,
+                                        ): const PasteTextIntent(
+                                          SelectionChangedCause.keyboard,
+                                        ),
+                                      },
+                                      keyboardType: TextInputType.text,
+                                      keyboardAppearance: dark
+                                          ? Brightness.dark
+                                          : Brightness.light,
+                                      autofocus: !compact,
+                                      backgroundOpacity: 0,
+                                      theme: termTheme,
+                                      padding: termPadding,
+                                      textStyle: termStyle,
+                                      deleteDetection: compact,
                                     ),
-                                  },
-                                  keyboardType: TextInputType.text,
-                                  keyboardAppearance: dark
-                                      ? Brightness.dark
-                                      : Brightness.light,
-                                  autofocus: !compact,
-                                  backgroundOpacity: 0,
-                                  theme: terminalTheme(),
-                                  padding: compact
-                                      ? const EdgeInsets.fromLTRB(6, 3, 1, 2)
-                                      : const EdgeInsets.fromLTRB(8, 4, 9, 2),
-                                  textStyle: DeskTerminalStyle(
-                                    fontSize: size,
-                                    fontFamily: font,
-                                    height: compact ? 1.15 : 1.28,
-                                  ),
-                                  deleteDetection: compact,
-                                ),
-                                Positioned.fill(
-                                  child: Listener(
-                                    key: const ValueKey('terminal-wheel'),
-                                    behavior: HitTestBehavior.translucent,
-                                    onPointerSignal: (event) {
-                                      if (event is PointerScrollEvent &&
-                                          event.scrollDelta.dy != 0 &&
-                                          s.ready &&
-                                          (s.term.mouseMode != MouseMode.none ||
-                                              s.term.isUsingAltBuffer)) {
-                                        GestureBinding
-                                            .instance
-                                            .pointerSignalResolver
-                                            .register(
-                                              event,
-                                              (_) =>
-                                                  handleTerminalWheel(s, event),
-                                            );
-                                      }
-                                    },
-                                    child: const SizedBox.expand(),
-                                  ),
-                                ),
-                                if (!s.ready)
-                                  ColoredBox(
-                                    color: black,
-                                    child: Center(
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(14),
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            txt(s.status, c: muted, lines: 3),
-                                            if (s.status != '正在连接')
-                                              btn(L.refreshCw, '重新连接', () {
-                                                closeSession(s);
-                                                start(s.host, false);
-                                              }, text: true),
-                                          ],
+                                    if (termStyle.customItalic)
+                                      Positioned.fill(
+                                        child: IgnorePointer(
+                                          child: ClipRect(
+                                            child: Padding(
+                                              padding: termPadding,
+                                              child: CustomPaint(
+                                                key: const ValueKey(
+                                                  'terminal-italic-overlay',
+                                                ),
+                                                painter:
+                                                    TerminalItalicOverlayPainter(
+                                                      terminal: s.term,
+                                                      terminalKey:
+                                                          s.terminalKey,
+                                                      theme: termTheme,
+                                                      style: termStyle,
+                                                      textScaler:
+                                                          MediaQuery.textScalerOf(
+                                                            context,
+                                                          ),
+                                                      cache: s.italicCache,
+                                                      repaint: s.italicRepaint,
+                                                    ),
+                                              ),
+                                            ),
+                                          ),
                                         ),
                                       ),
+                                    Positioned.fill(
+                                      child: Listener(
+                                        key: const ValueKey('terminal-wheel'),
+                                        behavior: HitTestBehavior.translucent,
+                                        onPointerSignal: (event) {
+                                          if (event is PointerScrollEvent &&
+                                              event.scrollDelta.dy != 0 &&
+                                              s.ready &&
+                                              (s.term.mouseMode !=
+                                                      MouseMode.none ||
+                                                  s.term.isUsingAltBuffer)) {
+                                            GestureBinding
+                                                .instance
+                                                .pointerSignalResolver
+                                                .register(
+                                                  event,
+                                                  (_) => handleTerminalWheel(
+                                                    s,
+                                                    event,
+                                                  ),
+                                                );
+                                          }
+                                        },
+                                        child: const SizedBox.expand(),
+                                      ),
                                     ),
-                                  ),
-                              ],
+                                    if (!s.ready)
+                                      ColoredBox(
+                                        color: black,
+                                        child: Center(
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(14),
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                txt(
+                                                  s.status,
+                                                  c: muted,
+                                                  lines: 3,
+                                                ),
+                                                if (s.status != '正在连接')
+                                                  btn(
+                                                    L.refreshCw,
+                                                    '重新连接',
+                                                    () {
+                                                      closeSession(s);
+                                                      start(s.host, false);
+                                                    },
+                                                    text: true,
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ),
@@ -1146,26 +1209,52 @@ class TermSink implements StringSink {
   void writeln([Object? obj = '']) => write('$obj\n');
 }
 
-// Match the regular and bold variable-font axes of the 0.4 terminal.
+// Match the regular and bold variable-font axes of the 0.4 terminal, add
+// platform CJK fallback, and avoid Flutter/Skia Windows DirectWrite double-skew
+// on italic cells (DirectWrite oblique ~20° + SkParagraph fakeItalic ~14° ≈ 31°).
 class DeskTerminalStyle extends TerminalStyle {
-  const DeskTerminalStyle({
+  DeskTerminalStyle({
     required super.fontFamily,
     required super.fontSize,
     required super.height,
-  });
-  @override
-  TextStyle toTextStyle({
+    bool? customItalic,
+    List<String>? fontFamilyFallback,
+  }) : customItalic = customItalic ?? Platform.isWindows,
+       super(fontFamilyFallback: fontFamilyFallback ?? defaultFallback());
+
+  final bool customItalic;
+
+  static List<String> defaultFallback() => [
+    if (Platform.isWindows) 'Microsoft YaHei UI',
+    if (Platform.isWindows) 'Microsoft YaHei',
+    if (!Platform.isWindows) 'Noto Sans SC',
+    'Menlo',
+    'Monaco',
+    'Consolas',
+    'Liberation Mono',
+    'Courier New',
+    'Noto Sans Mono CJK SC',
+    'Noto Sans Mono CJK TC',
+    'Noto Sans Mono CJK KR',
+    'Noto Sans Mono CJK JP',
+    'Noto Sans Mono CJK HK',
+    'Noto Color Emoji',
+    'Noto Sans Symbols',
+    'monospace',
+    'sans-serif',
+  ];
+
+  TextStyle _uprightStyle({
     Color? color,
     Color? backgroundColor,
     bool bold = false,
-    bool italic = false,
     bool underline = false,
   }) => super
       .toTextStyle(
         color: color,
         backgroundColor: backgroundColor,
         bold: bold,
-        italic: italic,
+        italic: false,
         underline: underline,
       )
       .copyWith(
@@ -1173,4 +1262,271 @@ class DeskTerminalStyle extends TerminalStyle {
         letterSpacing: 0,
         fontVariations: [FontVariation.weight(bold ? 650 : 450)],
       );
+
+  @override
+  TextStyle toTextStyle({
+    Color? color,
+    Color? backgroundColor,
+    bool bold = false,
+    bool italic = false,
+    bool underline = false,
+  }) {
+    if (italic && customItalic) {
+      // Reserve exact cell layout in TerminalView while TerminalItalicOverlayPainter
+      // draws the italic glyphs with a single clean ~10° skew.
+      return _uprightStyle(
+        color: Colors.transparent,
+        backgroundColor: backgroundColor,
+        bold: bold,
+        underline: false,
+      );
+    }
+    return super
+        .toTextStyle(
+          color: color,
+          backgroundColor: backgroundColor,
+          bold: bold,
+          italic: italic,
+          underline: underline,
+        )
+        .copyWith(
+          fontWeight: bold ? const FontWeight(650) : const FontWeight(450),
+          letterSpacing: 0,
+          fontVariations: [FontVariation.weight(bold ? 650 : 450)],
+        );
+  }
+
+  TextStyle toItalicOverlayStyle({
+    Color? color,
+    bool bold = false,
+    bool underline = false,
+  }) => _uprightStyle(color: color, bold: bold, underline: underline);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeskTerminalStyle &&
+          fontFamily == other.fontFamily &&
+          fontSize == other.fontSize &&
+          height == other.height &&
+          customItalic == other.customItalic;
+
+  @override
+  int get hashCode => Object.hash(fontFamily, fontSize, height, customItalic);
+}
+
+class TerminalItalicCache {
+  DeskTerminalStyle? _style;
+  TextScaler? _scaler;
+  final Map<int, Paragraph> _cache = {};
+
+  Paragraph layout(
+    int key,
+    String char,
+    DeskTerminalStyle style,
+    Color color,
+    bool bold,
+    bool underline,
+    TextScaler textScaler,
+  ) {
+    if (_style != style || _scaler != textScaler) {
+      clear();
+      _style = style;
+      _scaler = textScaler;
+    }
+    final existing = _cache[key];
+    if (existing != null) return existing;
+    if (_cache.length >= 2048) clear();
+    final textStyle = style.toItalicOverlayStyle(
+      color: color,
+      bold: bold,
+      underline: underline,
+    );
+    final builder = ParagraphBuilder(textStyle.getParagraphStyle());
+    builder.pushStyle(textStyle.getTextStyle(textScaler: textScaler));
+    builder.addText(char);
+    final paragraph = builder.build();
+    paragraph.layout(const ParagraphConstraints(width: double.infinity));
+    _cache[key] = paragraph;
+    return paragraph;
+  }
+
+  void clear() {
+    for (final p in _cache.values) {
+      p.dispose();
+    }
+    _cache.clear();
+  }
+}
+
+class TerminalItalicOverlayPainter extends CustomPainter {
+  TerminalItalicOverlayPainter({
+    required this.terminal,
+    required this.terminalKey,
+    required this.theme,
+    required this.style,
+    required this.textScaler,
+    required this.cache,
+    required super.repaint,
+  });
+
+  // Matches standard optical italic angle (~10.2°) for both CJK and Latin.
+  static const double skewX = -0.18;
+  static const _cube = [0, 95, 135, 175, 215, 255];
+
+  final Terminal terminal;
+  final GlobalKey<TerminalViewState> terminalKey;
+  final TerminalTheme theme;
+  final DeskTerminalStyle style;
+  final TextScaler textScaler;
+  final TerminalItalicCache cache;
+
+  Color _paletteColor(int index) {
+    switch (index) {
+      case 0:
+        return theme.black;
+      case 1:
+        return theme.red;
+      case 2:
+        return theme.green;
+      case 3:
+        return theme.yellow;
+      case 4:
+        return theme.blue;
+      case 5:
+        return theme.magenta;
+      case 6:
+        return theme.cyan;
+      case 7:
+        return theme.white;
+      case 8:
+        return theme.brightBlack;
+      case 9:
+        return theme.brightRed;
+      case 10:
+        return theme.brightGreen;
+      case 11:
+        return theme.brightYellow;
+      case 12:
+        return theme.brightBlue;
+      case 13:
+        return theme.brightMagenta;
+      case 14:
+        return theme.brightCyan;
+      case 15:
+        return theme.white;
+    }
+    if (index >= 16 && index < 232) {
+      final i = index - 16;
+      return Color.fromARGB(
+        0xFF,
+        _cube[i ~/ 36],
+        _cube[(i ~/ 6) % 6],
+        _cube[i % 6],
+      );
+    }
+    final gray = 8 + 10 * (index.clamp(232, 255) - 232);
+    return Color.fromARGB(0xFF, gray, gray, gray);
+  }
+
+  Color _resolveColor(int cellColor, Color fallback) {
+    final type = cellColor & CellColor.typeMask;
+    final value = cellColor & CellColor.valueMask;
+    switch (type) {
+      case CellColor.normal:
+        return fallback;
+      case CellColor.named:
+      case CellColor.palette:
+        return _paletteColor(value);
+      case CellColor.rgb:
+      default:
+        return Color(value | 0xFF000000);
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final viewState = terminalKey.currentState;
+    if (viewState == null) return;
+    final render = viewState.renderTerminal;
+    if (!render.hasSize) return;
+    final cellSize = render.cellSize;
+    if (cellSize.width <= 0 || cellSize.height <= 0) return;
+    final lines = terminal.buffer.lines;
+    if (lines.length == 0) return;
+
+    final origin = render.getOffset(const CellOffset(0, 0));
+    final firstLine = ((-origin.dy) ~/ cellSize.height).clamp(
+      0,
+      lines.length - 1,
+    );
+    final lastLine = ((-origin.dy + size.height) ~/ cellSize.height).clamp(
+      0,
+      lines.length - 1,
+    );
+    final cellData = CellData.empty();
+    final cellWidth = cellSize.width;
+    final cellHeight = cellSize.height;
+    final baselineShift = cellHeight * 0.82;
+
+    for (var row = firstLine; row <= lastLine; row++) {
+      final line = lines[row];
+      final lineY = (row * cellHeight + origin.dy).truncateToDouble();
+      final pivotY = lineY + baselineShift;
+      for (var col = 0; col < line.length; col++) {
+        line.getCellData(col, cellData);
+        final charWidth = cellData.content >> CellContent.widthShift;
+        final flags = cellData.flags;
+        if ((flags & CellFlags.italic) != 0 &&
+            (flags & CellFlags.invisible) == 0) {
+          final charCode = cellData.content & CellContent.codepointMask;
+          if (charCode != 0) {
+            final inverse = (flags & CellFlags.inverse) != 0;
+            var color = inverse
+                ? _resolveColor(cellData.background, theme.background)
+                : _resolveColor(cellData.foreground, theme.foreground);
+            if ((flags & CellFlags.faint) != 0) {
+              color = color.withValues(alpha: color.a * 0.5);
+            }
+            final bold = (flags & CellFlags.bold) != 0;
+            final underline = (flags & CellFlags.underline) != 0;
+            final renderedCode = underline && charCode == 0x20
+                ? 0xA0
+                : charCode;
+            final key = Object.hash(
+              renderedCode,
+              color.toARGB32(),
+              bold,
+              underline,
+            );
+            final paragraph = cache.layout(
+              key,
+              String.fromCharCode(renderedCode),
+              style,
+              color,
+              bold,
+              underline,
+              textScaler,
+            );
+            final x = origin.dx + col * cellWidth;
+            canvas.save();
+            canvas.translate(x, pivotY);
+            canvas.skew(skewX, 0);
+            canvas.translate(0, -baselineShift);
+            canvas.drawParagraph(paragraph, Offset.zero);
+            canvas.restore();
+          }
+        }
+        if (charWidth == 2) col++;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant TerminalItalicOverlayPainter oldDelegate) =>
+      terminal != oldDelegate.terminal ||
+      style != oldDelegate.style ||
+      textScaler != oldDelegate.textScaler ||
+      theme.foreground != oldDelegate.theme.foreground ||
+      theme.background != oldDelegate.theme.background;
 }
