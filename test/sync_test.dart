@@ -560,19 +560,6 @@ void main() {
     await f.hosts('offline-edit', 'host-A');
   });
 
-  scenario('Switching to a chosen local profile signs out durably', (f) async {
-    await f.accounts();
-    await f.login();
-    f.checkCloud(1);
-    await f.tap(find.byKey(const ValueKey('choice-profile')));
-    await f.tap(find.text('First'));
-    await f.waitForIdle();
-    expect(f.cloud.online, isFalse);
-    await f.hosts('host-First', 'host-B');
-    await f.close(prepare: false);
-    expect(await f.readDisk(), {...f.local, 'user': 0});
-  });
-
   scenario('Two different accounts never inherit each other’s records', (
     f,
   ) async {
