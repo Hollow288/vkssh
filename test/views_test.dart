@@ -130,12 +130,81 @@ void main() {
     expect(() => parsePalette(old), throwsFormatException);
   });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.15', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.16', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
     expect(releaseVersionParts('latest'), isNull);
   });
+  test('Windows argument quoting preserves spaces, quotes, and backslashes', () {
+    expect(quoteWindowsArgument(''), '""');
+    expect(quoteWindowsArgument('powershell.exe'), 'powershell.exe');
+    expect(
+      quoteWindowsArgument(r'D:\Program Files\vkssh\app'),
+      r'"D:\Program Files\vkssh\app"',
+    );
+    expect(
+      quoteWindowsArgument(r'D:\Program Files\vkssh\'),
+      r'"D:\Program Files\vkssh\\"',
+    );
+    expect(quoteWindowsArgument(r'a "b"\c'), r'"a \"b\"\c"');
+  });
+  test(
+    'Windows hidden launcher runs PowerShell scripts with spaced arguments',
+    () async {
+      final work = Directory.systemTemp.createTempSync('vkssh-launcher-');
+      final scriptDir = Directory('${work.path}\\dir with spaces')..createSync();
+      final outFile = File('${work.path}\\result.txt');
+      final script = File('${scriptDir.path}\\probe.ps1');
+      script.writeAsStringSync(r'''
+param([string] $InstallDir, [string] $TempPath, [string] $OutPath)
+"installDir=$InstallDir" | Set-Content -LiteralPath $OutPath -Encoding UTF8
+Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
+''');
+      addTearDown(() {
+        if (work.existsSync()) {
+          work.deleteSync(recursive: true);
+        }
+      });
+      final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+      final ps =
+          '$root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+      final childPid = launchWindowsHiddenProcess(
+        File(ps).existsSync() ? ps : 'powershell.exe',
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          script.path,
+          '-InstallDir',
+          r'D:\Program Files\vkssh\app',
+          '-TempPath',
+          scriptDir.path,
+          '-OutPath',
+          outFile.path,
+        ],
+        workingDirectory: Directory.systemTemp.path,
+      );
+      expect(childPid, greaterThan(0));
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      while ((!outFile.existsSync() || scriptDir.existsSync()) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(outFile.existsSync(), isTrue);
+      expect(
+        outFile.readAsStringSync().trim(),
+        contains(r'installDir=D:\Program Files\vkssh\app'),
+      );
+      expect(scriptDir.existsSync(), isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
   testWidgets('shows a newer release notice in the top bar', (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
@@ -152,9 +221,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.15';
+    desk.updates.version = '0.5.16';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.15';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.16';
     desk.refresh();
     await tester.pump();
     expect(find.text('更新'), findsOneWidget);

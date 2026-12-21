@@ -8,12 +8,188 @@ import 'package:flutter/services.dart';
 typedef J = Map<String, dynamic>;
 const platform = MethodChannel('dev.vkssh/device');
 
+final class _StartupInfoW extends Struct {
+  @Uint32()
+  external int cb;
+  external Pointer<Utf16> lpReserved;
+  external Pointer<Utf16> lpDesktop;
+  external Pointer<Utf16> lpTitle;
+  @Uint32()
+  external int dwX;
+  @Uint32()
+  external int dwY;
+  @Uint32()
+  external int dwXSize;
+  @Uint32()
+  external int dwYSize;
+  @Uint32()
+  external int dwXCountChars;
+  @Uint32()
+  external int dwYCountChars;
+  @Uint32()
+  external int dwFillAttribute;
+  @Uint32()
+  external int dwFlags;
+  @Uint16()
+  external int wShowWindow;
+  @Uint16()
+  external int cbReserved2;
+  external Pointer<Uint8> lpReserved2;
+  @IntPtr()
+  external int hStdInput;
+  @IntPtr()
+  external int hStdOutput;
+  @IntPtr()
+  external int hStdError;
+}
+
+final class _ProcessInformation extends Struct {
+  @IntPtr()
+  external int hProcess;
+  @IntPtr()
+  external int hThread;
+  @Uint32()
+  external int dwProcessId;
+  @Uint32()
+  external int dwThreadId;
+}
+
 // Read native Windows hidden and reparse flags in addition to dot names.
-final _getAttributes = DynamicLibrary.open('kernel32.dll')
+final _kernel32 = DynamicLibrary.open('kernel32.dll');
+final _getAttributes = _kernel32
     .lookupFunction<
       Uint32 Function(Pointer<Utf16>),
       int Function(Pointer<Utf16>)
     >('GetFileAttributesW');
+final _createProcessW = _kernel32
+    .lookupFunction<
+      Int32 Function(
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        Pointer<Void>,
+        Pointer<Void>,
+        Int32,
+        Uint32,
+        Pointer<Void>,
+        Pointer<Utf16>,
+        Pointer<_StartupInfoW>,
+        Pointer<_ProcessInformation>,
+      ),
+      int Function(
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        Pointer<Void>,
+        Pointer<Void>,
+        int,
+        int,
+        Pointer<Void>,
+        Pointer<Utf16>,
+        Pointer<_StartupInfoW>,
+        Pointer<_ProcessInformation>,
+      )
+    >('CreateProcessW');
+final _closeHandle = _kernel32
+    .lookupFunction<Int32 Function(IntPtr), int Function(int)>('CloseHandle');
+final _getLastError = _kernel32
+    .lookupFunction<Uint32 Function(), int Function()>('GetLastError');
+
+String quoteWindowsArgument(String value) {
+  if (value.isNotEmpty && !RegExp(r'[\s"]').hasMatch(value)) {
+    return value;
+  }
+  final out = StringBuffer('"');
+  var backslashes = 0;
+  for (var i = 0; i < value.length; i++) {
+    final ch = value[i];
+    if (ch == r'\') {
+      backslashes++;
+    } else if (ch == '"') {
+      out.write(r'\' * (backslashes * 2 + 1));
+      out.write('"');
+      backslashes = 0;
+    } else {
+      if (backslashes > 0) {
+        out.write(r'\' * backslashes);
+        backslashes = 0;
+      }
+      out.write(ch);
+    }
+  }
+  if (backslashes > 0) {
+    out.write(r'\' * (backslashes * 2));
+  }
+  out.write('"');
+  return out.toString();
+}
+
+// Launch a background Windows process with a hidden console (CREATE_NO_WINDOW)
+// instead of DETACHED_PROCESS. Dart's ProcessStartMode.detached sets
+// DETACHED_PROCESS, which causes Windows PowerShell 5.1 ConsoleHost to exit
+// immediately with status 0 without running the script.
+int launchWindowsHiddenProcess(
+  String executable,
+  List<String> arguments, {
+  String? workingDirectory,
+}) {
+  if (!Platform.isWindows) {
+    throw UnsupportedError('launchWindowsHiddenProcess is Windows-only');
+  }
+  const startfUseShowWindow = 0x00000001;
+  const swHide = 0;
+  const createNewProcessGroup = 0x00000200;
+  const createNoWindow = 0x08000000;
+
+  final command = [
+    quoteWindowsArgument(executable),
+    for (final arg in arguments) quoteWindowsArgument(arg),
+  ].join(' ');
+  final hasSeparator = executable.contains(r'\') || executable.contains('/');
+  final appPtr = hasSeparator
+      ? executable.toNativeUtf16(allocator: calloc)
+      : nullptr;
+  final cmdPtr = command.toNativeUtf16(allocator: calloc);
+  final dirPtr = workingDirectory == null
+      ? nullptr
+      : workingDirectory.toNativeUtf16(allocator: calloc);
+  final si = calloc<_StartupInfoW>();
+  final pi = calloc<_ProcessInformation>();
+  try {
+    si.ref.cb = sizeOf<_StartupInfoW>();
+    si.ref.dwFlags = startfUseShowWindow;
+    si.ref.wShowWindow = swHide;
+    final ok = _createProcessW(
+      appPtr,
+      cmdPtr,
+      nullptr,
+      nullptr,
+      0,
+      createNoWindow | createNewProcessGroup,
+      nullptr,
+      dirPtr,
+      si,
+      pi,
+    );
+    if (ok == 0) {
+      final err = _getLastError();
+      throw ProcessException(
+        executable,
+        arguments,
+        'CreateProcessW failed',
+        err,
+      );
+    }
+    final childPid = pi.ref.dwProcessId;
+    if (pi.ref.hThread != 0) _closeHandle(pi.ref.hThread);
+    if (pi.ref.hProcess != 0) _closeHandle(pi.ref.hProcess);
+    return childPid;
+  } finally {
+    if (appPtr != nullptr) calloc.free(appPtr);
+    calloc.free(cmdPtr);
+    if (dirPtr != nullptr) calloc.free(dirPtr);
+    calloc.free(si);
+    calloc.free(pi);
+  }
+}
 
 int localAttributes(String path) {
   if (!Platform.isWindows) return 0;

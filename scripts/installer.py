@@ -39,7 +39,14 @@ def author(bundle, work, version):
     add(product, 'Property', Id='ARPPRODUCTICON', Value='vkssh.ico')
     add(product, 'Property', Id='ARPURLINFOABOUT', Value='https://github.com/Hollow288/vkssh')
     add(product, 'Property', Id='WIXUI_INSTALLDIR', Value='INSTALLDIR')
-    add(product, 'Property', Id='DESKTOP_SHORTCUT', Value='1')
+    add(product, 'Property', Id='INSTALLDIR', Secure='yes')
+    saved_dir = add(product, 'Property', Id='SAVED_INSTALLDIR', Secure='yes')
+    add(saved_dir, 'RegistrySearch', Id='SavedInstallDirSearch', Root='HKLM',
+        Key=r'Software\vkssh\Installer', Name='InstallDir', Type='raw', Win64='yes')
+    restore_dir = add(product, 'SetProperty', Id='INSTALLDIR', Value='[SAVED_INSTALLDIR]',
+                      After='AppSearch', Sequence='both')
+    restore_dir.text = 'NOT INSTALLDIR AND SAVED_INSTALLDIR'
+    add(product, 'Property', Id='DESKTOP_SHORTCUT', Value='1', Secure='yes')
     add(product, 'UIRef', Id='WixUI_InstallDir')
     add(product, 'WixVariable', Id='WixUILicenseRtf', Value='license.rtf')
     # WiX 3 requires custom UI elements to live inside a Fragment.
@@ -131,6 +138,8 @@ def author(bundle, work, version):
     # RemoveFolder only removes empty directories. The database and keys in
     # VksshRoot are not MSI components and must survive uninstall.
     cleanup = component(install, 'cleanup')
+    add(cleanup, 'RegistryValue', Root='HKLM', Key=r'Software\vkssh\Installer',
+        Name='InstallDir', Type='string', Value='[INSTALLDIR]')
     for directory in [*dirs.values(), profile]:
         did = directory.get('Id')
         add(cleanup, 'RemoveFolder', Id='Remove' + did, Directory=did, On='uninstall')

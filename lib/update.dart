@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.5.14';
+const appVersion = '0.5.15';
 const releaseRepository = 'Hollow288/vkssh';
 
 class UpdateState {
@@ -227,8 +227,10 @@ extension _Update on _Desk {
       } finally {
         await sink.close();
       }
-      if (received == 0 || !await file.exists()) {
-        throw '下载文件为空';
+      if (received == 0 ||
+          (total > 0 && received != total) ||
+          !await file.exists()) {
+        throw '下载文件不完整';
       }
       updates.downloading = false;
       updates.installing = true;
@@ -249,59 +251,127 @@ extension _Update on _Desk {
     }
   }
 
+  String _windowsPowerShellPath() {
+    final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    final full = paths.join(
+      root,
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    return File(full).existsSync() ? full : 'powershell.exe';
+  }
+
   Future<void> _installWindowsMsi(File msi, Directory temp) async {
     final executable = Platform.resolvedExecutable;
+    final installDir = File(executable).parent.path;
+    final logPath = paths.join(Directory.systemTemp.path, 'vkssh-update.log');
+    final msiLogPath = paths.join(Directory.systemTemp.path, 'vkssh-msi.log');
     final script = File(paths.join(temp.path, 'install-update.ps1'));
     await script.writeAsString(r'''
-param([int] $ParentPid, [string] $MsiPath, [string] $AppPath, [string] $TempPath, [string] $LogPath)
+param(
+  [int] $ParentPid,
+  [string] $MsiPath,
+  [string] $AppPath,
+  [string] $InstallDir,
+  [string] $TempPath,
+  [string] $LogPath,
+  [string] $MsiLogPath
+)
 $ErrorActionPreference = 'SilentlyContinue'
-while (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {
+"vkssh updater started ($(Get-Date -Format 'o')) pid=$ParentPid installDir=$InstallDir" | Set-Content -LiteralPath $LogPath -Encoding UTF8
+$waited = 0
+while ($waited -lt 240 -and (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {
   Start-Sleep -Milliseconds 250
+  $waited++
 }
-$arguments = "/i `"$MsiPath`" /passive /norestart"
-$result = $null
-"vkssh updater started" | Set-Content -LiteralPath $LogPath
+Start-Sleep -Milliseconds 400
+$cleanInstallDir = $InstallDir.TrimEnd('\')
+if ($cleanInstallDir -match '^[A-Za-z]:$') {
+  $cleanInstallDir = "$cleanInstallDir\\"
+}
+$msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+if (-not (Test-Path -LiteralPath $msiexec)) {
+  $msiexec = 'msiexec.exe'
+}
+$arguments = "/i `"$MsiPath`" INSTALLDIR=`"$cleanInstallDir`" /passive /norestart /l*v `"$MsiLogPath`""
+"running: $msiexec $arguments" | Add-Content -LiteralPath $LogPath -Encoding UTF8
 try {
   # Explicitly request elevation so a per-machine MSI shows the UAC prompt.
-  $result = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList $arguments -Wait -PassThru
-  "msiexec exit code: $($result.ExitCode)" | Add-Content -LiteralPath $LogPath
+  $result = Start-Process -FilePath $msiexec -Verb RunAs -ArgumentList $arguments -Wait -PassThru -ErrorAction Stop
+  "msiexec exit code: $($result.ExitCode)" | Add-Content -LiteralPath $LogPath -Encoding UTF8
 } catch {
-  "msiexec error: $($_.Exception.Message)" | Add-Content -LiteralPath $LogPath
+  "msiexec error: $($_.Exception.Message)" | Add-Content -LiteralPath $LogPath -Encoding UTF8
 }
-# Reopen the current app even when the user cancels UAC or MSI reports an error.
-Start-Process -FilePath $AppPath
+$launchPath = $AppPath
+if (-not (Test-Path -LiteralPath $launchPath)) {
+  $savedDir = (Get-ItemProperty -Path 'HKLM:\Software\vkssh\Installer' -Name 'InstallDir' -ErrorAction SilentlyContinue).InstallDir
+  if ($savedDir) {
+    $candidate = Join-Path $savedDir 'vkssh.exe'
+    if (Test-Path -LiteralPath $candidate) {
+      $launchPath = $candidate
+    }
+  }
+}
+if (-not (Test-Path -LiteralPath $launchPath)) {
+  $fallback = Join-Path $env:ProgramFiles 'vkssh\app\vkssh.exe'
+  if (Test-Path -LiteralPath $fallback) {
+    $launchPath = $fallback
+  }
+}
+if (Test-Path -LiteralPath $launchPath) {
+  "relaunching: $launchPath" | Add-Content -LiteralPath $LogPath -Encoding UTF8
+  Start-Process -FilePath $launchPath -WorkingDirectory (Split-Path -Parent $launchPath) -ErrorAction SilentlyContinue
+} else {
+  "relaunch skipped: executable not found ($launchPath)" | Add-Content -LiteralPath $LogPath -Encoding UTF8
+}
 Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
 ''');
     if (!await prepareExit()) {
       updates.installing = false;
+      updates.progress = null;
       refresh();
+      try {
+        await temp.delete(recursive: true);
+      } catch (_) {}
       return;
     }
     try {
-      await Process.start('powershell.exe', [
-        '-NoLogo',
-        '-NoProfile',
-        '-WindowStyle',
-        'Hidden',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        script.path,
-        '-ParentPid',
-        '$pid',
-        '-MsiPath',
-        msi.path,
-        '-AppPath',
-        executable,
-        '-TempPath',
-        temp.path,
-        '-LogPath',
-        paths.join(Directory.systemTemp.path, 'vkssh-update.log'),
-      ], mode: ProcessStartMode.detached);
+      launchWindowsHiddenProcess(
+        _windowsPowerShellPath(),
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          script.path,
+          '-ParentPid',
+          '$pid',
+          '-MsiPath',
+          msi.path,
+          '-AppPath',
+          executable,
+          '-InstallDir',
+          installDir,
+          '-TempPath',
+          temp.path,
+          '-LogPath',
+          logPath,
+          '-MsiLogPath',
+          msiLogPath,
+        ],
+        workingDirectory: Directory.systemTemp.path,
+      );
       exit(0);
     } catch (e) {
       exiting = false;
       updates.installing = false;
+      updates.progress = null;
       refresh();
       rethrow;
     }
