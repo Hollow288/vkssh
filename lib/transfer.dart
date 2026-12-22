@@ -1,44 +1,58 @@
 part of 'main.dart';
 
+enum TransferKind { upload, download, relay }
+
 class TransferJob {
-  TransferJob(this.upload, this.name, this.target, this.folder);
+  TransferJob(
+    this.kind,
+    this.name,
+    this.target,
+    this.folder, {
+    this.source = '',
+    this.dragId,
+  });
+  final TransferKind kind;
   final bool folder;
-  final bool upload;
-  final String name, target;
+  final String name, target, source;
+  final int? dragId;
+  bool get upload => kind == TransferKind.upload;
   String status = '等待中', detail = '';
   bool failed = false;
 }
 
 class TransferState {
-  String query = '';
-  final pickerKey = GlobalKey();
-  int searchVersion = 0;
-  bool expanded = true, switching = false, sudo = false;
+  String query = '', leftQuery = '';
+  final pickerKey = GlobalKey(), leftPickerKey = GlobalKey();
+  int searchVersion = 0, leftSearchVersion = 0;
+  bool expanded = true, leftPicking = true, sudo = false;
   final hideHidden = <bool>{};
   bool hidden(J f) =>
       f['hidden'] == true || (f['name'] as String).startsWith('.');
   final jobs = <TransferJob>[];
   final local = <String>{}, remote = <String>{};
   // The context menu acts on one row, independently of the batch checkboxes.
-  (bool, String, String)? menuTarget;
+  (int, bool, String, String)? menuTarget;
   Set<String> selected(bool disk) => disk ? local : remote;
   bool allowed(J f) =>
       f['link'] != true &&
       (f['folder'] == true ||
           f['mode'] == null ||
           const {0, 0x8000}.contains((f['mode'] as int) & 0xf000));
-  void reconcile(bool disk, List<J> rows) {
+  void reconcile(bool disk, List<J> rows, {bool? hideHidden}) {
+    final hiding = hideHidden ?? this.hideHidden.contains(disk);
     selected(disk).retainAll(
       rows
-          .where(
-            (f) => allowed(f) && (!hideHidden.contains(disk) || !hidden(f)),
-          )
+          .where((f) => allowed(f) && (!hiding || !hidden(f)))
           .map((f) => f['name'] as String),
     );
   }
 }
 
 extension _Transfer on _Desk {
+  bool get sftpBusy =>
+      (transfer?.transferring ?? false) ||
+      (leftTransfer?.transferring ?? false);
+
   String joinPath(String path, String name, bool disk) {
     final sep = disk ? Platform.pathSeparator : '/';
     return path.endsWith(sep) ? '$path$name' : '$path$sep$name';
@@ -134,7 +148,7 @@ extension _Transfer on _Desk {
   }
 
   Future<void> renameEntry(Session s, bool disk, String path, J f) async {
-    if (!s.ft.allowed(f) || s.transferring) return;
+    if (!s.ft.allowed(f) || s.transferring || (s.ftp && sftpBusy)) return;
     final oldName = f['name'] as String;
     final value = await ask('重命名', '文件名', initial: oldName);
     if (!mounted || !sessions.contains(s) || value == null) return;
@@ -171,7 +185,7 @@ extension _Transfer on _Desk {
   }
 
   Future<void> deleteEntry(Session s, bool disk, String path, J f) async {
-    if (!s.ft.allowed(f) || s.transferring) return;
+    if (!s.ft.allowed(f) || s.transferring || (s.ftp && sftpBusy)) return;
     final name = f['name'] as String;
     final folder = f['folder'] == true;
     final ok = await confirm(
@@ -204,15 +218,30 @@ extension _Transfer on _Desk {
       ? Colors.white
       : Colors.black87;
 
-  Widget fileMenuRegion(Session s, bool disk, String path, J f, Widget child) =>
-      Builder(
-        builder: (rowContext) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onSecondaryTapUp: (tap) =>
-              showEntryMenu(rowContext, s, disk, path, f, tap.globalPosition),
-          child: child,
-        ),
-      );
+  Widget fileMenuRegion(
+    Session s,
+    bool disk,
+    String path,
+    J f,
+    Widget child, {
+    Session? transferOwner,
+    bool? fromLeft,
+  }) => Builder(
+    builder: (rowContext) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTapUp: (tap) => showEntryMenu(
+        rowContext,
+        s,
+        disk,
+        path,
+        f,
+        tap.globalPosition,
+        transferOwner: transferOwner,
+        fromLeft: fromLeft,
+      ),
+      child: child,
+    ),
+  );
 
   Future<void> showEntryMenu(
     BuildContext rowContext,
@@ -220,13 +249,22 @@ extension _Transfer on _Desk {
     bool disk,
     String path,
     J f,
-    Offset position,
-  ) async {
-    if (s.ft.menuTarget != null) return;
+    Offset position, {
+    Session? transferOwner,
+    bool? fromLeft,
+  }) async {
+    final owner = transferOwner ?? s;
+    final isSftpPage = owner.ftp && owner == transfer;
+    final leftSide = fromLeft ?? disk;
+    if (owner.ft.menuTarget != null) return;
     final available =
         s.ft.allowed(f) &&
         (disk ? s.local == path : s.ready && s.files && s.path == path);
-    final writable = available && !s.transferring;
+    final busy = isSftpPage ? sftpBusy : s.transferring;
+    final writable = available && !busy;
+    final (_, _, menuTransferLabel) = isSftpPage
+        ? transferVerb(owner, leftSide)
+        : (disk ? L.upload : L.download, '', disk ? '上传' : '下载');
     final height = compact ? 40.0 : 32.0;
     PopupMenuItem<String> item(String value, String label, bool enabled) =>
         PopupMenuItem<String>(
@@ -249,7 +287,11 @@ extension _Transfer on _Desk {
         item('view', '查看', available),
         item('edit', '编辑', writable),
       ],
-      item('transfer', disk ? '上传' : '下载', available && canTransfer(s)),
+      item(
+        'transfer',
+        menuTransferLabel,
+        available && (isSftpPage ? canTransfer(owner) : canTransfer(s)),
+      ),
       item('rename', '重命名', writable),
       item('delete', '删除', writable),
     ];
@@ -267,12 +309,7 @@ extension _Transfer on _Desk {
         ? above
         : below;
     final localPosition = overlay.globalToLocal(position);
-    // showMenu normally chooses the side with more free space. For a file row
-    // in the right pane that puts the menu to the left of the pointer, which
-    // feels backwards for a context menu. Give it a tiny rectangle whose left
-    // side is at the pointer so it always grows to the right. Flutter still
-    // keeps it inside the overlay when the pointer is close to the edge.
-    const menuWidth = 136.0;
+    const menuWidth = 144.0;
     final menuX = (localPosition.dx + 4)
         .clamp(8.0, math.max(8.0, overlay.size.width - menuWidth - 8))
         .toDouble();
@@ -282,7 +319,7 @@ extension _Transfer on _Desk {
       menuX + 1,
       math.max(0.0, overlay.size.height - y),
     );
-    s.ft.menuTarget = (disk, path, f['name'] as String);
+    owner.ft.menuTarget = (s.id, disk, path, f['name'] as String);
     refresh();
     final String? value;
     try {
@@ -305,19 +342,32 @@ extension _Transfer on _Desk {
         items: items,
       );
     } finally {
-      s.ft.menuTarget = null;
+      owner.ft.menuTarget = null;
       refresh();
     }
-    if (!mounted || active != s || (disk ? s.local : s.path) != path) {
+    if (!mounted ||
+        active != owner ||
+        (disk ? s.local : s.path) != path) {
       return;
     }
     switch (value) {
       case 'view':
-        await openPreview(s, disk, path, f);
+        await openPreview(
+          s,
+          disk,
+          path,
+          f,
+          transferOwner: isSftpPage ? owner : null,
+          fromLeft: isSftpPage ? leftSide : null,
+        );
       case 'edit':
         await openEditor(s, disk, path, f);
       case 'transfer':
-        await sendFiles(s, disk, [f]);
+        if (isSftpPage) {
+          await transferBetween(owner, leftSide, [f]);
+        } else {
+          await sendFiles(s, disk, [f]);
+        }
       case 'rename':
         await renameEntry(s, disk, path, f);
       case 'delete':
@@ -325,34 +375,184 @@ extension _Transfer on _Desk {
     }
   }
 
-  bool canTransfer(Session s) =>
-      s.files &&
-      s.ready &&
-      s.path.isNotEmpty &&
-      s.local.isNotEmpty &&
-      !s.transferring &&
-      !s.ft.switching &&
-      !s.loading;
+  bool paneReady(Session right, bool isLeft) {
+    if (isLeft) {
+      final left = leftTransfer;
+      if (left == null) {
+        return right.local.isNotEmpty && !right.ft.leftPicking;
+      }
+      return left.ready &&
+          left.files &&
+          left.path.isNotEmpty &&
+          !left.loading &&
+          !right.ft.leftPicking;
+    }
+    return right.ready &&
+        right.files &&
+        right.path.isNotEmpty &&
+        !right.loading;
+  }
 
-  Future<void> sendFiles(Session s, bool upload, List<J> files) async {
-    if (!canTransfer(s) || files.isEmpty) return;
-    final local = s.local, remote = s.path;
+  bool canTransfer(Session s) {
+    if (s.ftp && s == transfer) {
+      return !sftpBusy && paneReady(s, true) && paneReady(s, false);
+    }
+    return s.files &&
+        s.ready &&
+        s.path.isNotEmpty &&
+        s.local.isNotEmpty &&
+        !s.transferring &&
+        !s.loading;
+  }
+
+  (IconData, String, String) transferVerb(Session right, bool fromLeft) {
+    if (leftTransfer != null) {
+      return (
+        L.arrowRightLeft,
+        '传输',
+        fromLeft ? '传输到右侧' : '传输到左侧',
+      );
+    }
+    return fromLeft
+        ? (L.upload, '上传', '上传')
+        : (L.download, '下载', '下载');
+  }
+
+  String sftpHostEndpoint(Session s) {
+    final user = s.host['user'];
+    final ip = s.host['ip'];
+    final port = s.host['port'];
+    final addr = port == null || port == 22 ? '$user@$ip' : '$user@$ip:$port';
+    if (s.title.isEmpty || s.title == addr || s.title == '$ip') return addr;
+    return '${s.title} ($addr)';
+  }
+
+  String transferTargetSummary(Session right, bool fromLeft) {
+    if (fromLeft) return '${right.title} · ${right.path}';
+    final left = leftTransfer;
+    if (left != null) return '${left.title} · ${left.path}';
+    return right.local;
+  }
+
+  bool _validTransferFilename(String n, {required bool involvesWindowsDisk}) {
+    if (n.isEmpty ||
+        n.contains(RegExp(r'[/\\\x00-\x1f]')) ||
+        n == '..' ||
+        n == '.') {
+      return false;
+    }
+    if (involvesWindowsDisk &&
+        Platform.isWindows &&
+        (n.contains(':') || n.endsWith('.') || n.endsWith(' '))) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> transferBetween(
+    Session right,
+    bool fromLeft,
+    List<J> files, {
+    String? targetDir,
+  }) async {
+    if (!canTransfer(right) || files.isEmpty) return;
+    final left = leftTransfer;
+    if (left == null) {
+      await _transferLocalRemote(
+        right,
+        fromLeft,
+        files,
+        targetDir: targetDir,
+      );
+      return;
+    }
+    final src = fromLeft ? left : right;
+    final dst = fromLeft ? right : left;
+    final srcDir = src.path;
+    final dstDir = targetDir ?? dst.path;
     final jobs = <TransferJob>[];
     for (final f in files) {
       final n = f['name'] as String;
-      if (!s.ft.allowed(f) ||
-          n.isEmpty ||
-          n.contains(RegExp(r'[/\\\x00-\x1f]')) ||
-          n == '..' ||
-          n == '.' ||
-          (Platform.isWindows &&
-              (n.contains(':') || n.endsWith('.') || n.endsWith(' ')))) {
+      if (!src.ft.allowed(f) ||
+          !_validTransferFilename(n, involvesWindowsDisk: false)) {
         toast('不支持此文件名或链接');
         return;
       }
       jobs.add(
         TransferJob(
-          upload,
+          TransferKind.relay,
+          n,
+          '${dst.title} · $dstDir',
+          f['folder'] == true,
+          source: src.title,
+        ),
+      );
+    }
+    right.transferring = true;
+    left.transferring = true;
+    right.ft.jobs.insertAll(0, jobs);
+    right.ft.expanded = true;
+    refresh();
+    try {
+      for (final job in jobs) {
+        if (!sessions.contains(src) || !sessions.contains(dst)) return;
+        final n = job.name;
+        job.status = '传输中';
+        refresh();
+        try {
+          if (!src.ready || !src.files || !dst.ready || !dst.files) {
+            throw '连接已关闭';
+          }
+          final size = await rpc(src, 'relay', {
+            'targetSid': dst.id,
+            'path': joinPath(srcDir, n, false),
+            'targetPath': joinPath(dstDir, n, false),
+            'folder': job.folder,
+          });
+          final int skipped = job.folder ? size['skipped'] : 0;
+          job.failed = skipped > 0;
+          job.status = skipped > 0 ? '有跳过' : '已完成';
+          job.detail = bytes(job.folder ? size['bytes'] : size);
+          if (skipped > 0) job.detail += ' · 跳过 $skipped 个链接、特殊文件或不支持的名称';
+          if (src.path == srcDir) {
+            src.ft.remote.remove(n);
+          }
+        } catch (e) {
+          job.status = '失败';
+          job.failed = true;
+          job.detail = '$e';
+        }
+        refresh();
+      }
+      if (sessions.contains(dst) && dst.files && dst.path == dstDir) {
+        await ls(dst, dstDir);
+      }
+    } finally {
+      right.transferring = false;
+      left.transferring = false;
+      refresh();
+    }
+  }
+
+  Future<void> _transferLocalRemote(
+    Session s,
+    bool upload,
+    List<J> files, {
+    String? targetDir,
+  }) async {
+    final local = upload ? s.local : (targetDir ?? s.local);
+    final remote = upload ? (targetDir ?? s.path) : s.path;
+    final jobs = <TransferJob>[];
+    for (final f in files) {
+      final n = f['name'] as String;
+      if (!s.ft.allowed(f) ||
+          !_validTransferFilename(n, involvesWindowsDisk: true)) {
+        toast('不支持此文件名或链接');
+        return;
+      }
+      jobs.add(
+        TransferJob(
+          upload ? TransferKind.upload : TransferKind.download,
           n,
           upload ? '${s.title} · $remote' : local,
           f['folder'] == true,
@@ -416,6 +616,359 @@ extension _Transfer on _Desk {
     }
   }
 
+  Future<void> sendFiles(Session s, bool upload, List<J> files) async {
+    if (s.ftp && s == transfer) {
+      await transferBetween(s, upload, files);
+      return;
+    }
+    if (!canTransfer(s) || files.isEmpty) return;
+    await _transferLocalRemote(s, upload, files);
+  }
+
+  String? _hitTestExternalTarget(Offset logicalPos) {
+    bool hit(GlobalKey key) {
+      final ctx = key.currentContext;
+      if (ctx == null) return false;
+      final box = ctx.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) return false;
+      final topLeft = box.localToGlobal(Offset.zero);
+      return (topLeft & box.size).contains(logicalPos);
+    }
+
+    if (active == transfer && transfer != null) {
+      if (hit(rightPaneKey) && paneReady(transfer!, false)) return 'right';
+      if (hit(leftPaneKey) && paneReady(transfer!, true)) return 'left';
+      return null;
+    }
+    if (active != null &&
+        !active!.ftp &&
+        active!.ready &&
+        active!.files &&
+        active!.mode == 0 &&
+        active!.bottom &&
+        hit(dockPaneKey)) {
+      return 'dock';
+    }
+    return null;
+  }
+
+  void handleExternalDrag(J payload) {
+    final phase = payload['phase'] as String?;
+    if (phase == 'leave') {
+      if (externalDropTarget != null) {
+        externalDropTarget = null;
+        refresh();
+      }
+      return;
+    }
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final x = ((payload['x'] as num?)?.toDouble() ?? 0.0) / dpr;
+    final y = ((payload['y'] as num?)?.toDouble() ?? 0.0) / dpr;
+    final target = _hitTestExternalTarget(Offset(x, y));
+    if (phase == 'over') {
+      if (externalDropTarget != target) {
+        externalDropTarget = target;
+        refresh();
+      }
+      return;
+    }
+    if (phase == 'drop') {
+      externalDropTarget = null;
+      refresh();
+      final rawPaths = (payload['paths'] as List?)?.cast<String>() ?? const [];
+      if (target != null && rawPaths.isNotEmpty) {
+        unawaited(dropExternalFiles(target, rawPaths));
+      }
+    }
+  }
+
+  Future<void> _copyLocalTree(
+    String src,
+    String dst, {
+    int depth = 0,
+  }) async {
+    if (depth > 64) throw '目录超过 64 层，已停止复制';
+    final type = await FileSystemEntity.type(src, followLinks: false);
+    if (type == FileSystemEntityType.link || localAttributes(src) & 0x400 != 0) {
+      throw '不跟随本地链接';
+    }
+    if (await FileSystemEntity.type(dst, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw '目标已存在同名文件或目录';
+    }
+    if (type == FileSystemEntityType.file) {
+      await File(src).copy(dst);
+      return;
+    }
+    if (type == FileSystemEntityType.directory) {
+      final normSrc = paths.normalize(src);
+      final normDst = paths.normalize(dst);
+      if (normDst == normSrc ||
+          normDst.startsWith('$normSrc${Platform.pathSeparator}')) {
+        throw '不能将目录复制到自身子目录';
+      }
+      await Directory(dst).create();
+      await for (final child in Directory(src).list(followLinks: false)) {
+        final name = paths.basename(child.path);
+        if (!validEntryName(name, true)) continue;
+        await _copyLocalTree(
+          child.path,
+          joinPath(dst, name, true),
+          depth: depth + 1,
+        );
+      }
+    }
+  }
+
+  Future<void> dropExternalFiles(String target, List<String> rawPaths) async {
+    if (rawPaths.isEmpty) return;
+    if (target == 'left' && leftTransfer == null) {
+      final s = transfer;
+      if (s == null || s.local.isEmpty || sftpBusy) return;
+      final destDir = s.local;
+      var copied = 0;
+      for (final raw in rawPaths) {
+        final name = paths.basename(raw);
+        if (!validEntryName(name, true)) {
+          toast('不支持的文件名：$name');
+          continue;
+        }
+        final dest = joinPath(destDir, name, true);
+        if (paths.equals(raw, dest)) continue;
+        try {
+          await _copyLocalTree(raw, dest);
+          copied++;
+        } catch (e) {
+          toast('$name · $e');
+        }
+      }
+      if (copied > 0 && s.local == destDir) {
+        await loadLocal(s, destDir);
+      }
+      return;
+    }
+
+    final Session? dstSession = switch (target) {
+      'right' => transfer,
+      'left' => leftTransfer,
+      'dock' => active != null && !active!.ftp ? active : null,
+      _ => null,
+    };
+    if (dstSession == null ||
+        !dstSession.ready ||
+        !dstSession.files ||
+        dstSession.path.isEmpty ||
+        dstSession.loading) {
+      return;
+    }
+    final queueOwner = dstSession.ftp ? (transfer ?? dstSession) : dstSession;
+    if (dstSession.ftp ? sftpBusy : dstSession.transferring) {
+      toast('当前有传输任务正在进行');
+      return;
+    }
+
+    final remoteDir = dstSession.path;
+    final items = <(String, String, bool)>[];
+    for (final raw in rawPaths) {
+      final type = await FileSystemEntity.type(raw, followLinks: false);
+      if (type == FileSystemEntityType.link ||
+          (type != FileSystemEntityType.file &&
+              type != FileSystemEntityType.directory) ||
+          localAttributes(raw) & 0x400 != 0) {
+        toast('已跳过不支持的链接或特殊文件');
+        continue;
+      }
+      final name = paths.basename(raw);
+      if (!_validTransferFilename(name, involvesWindowsDisk: true)) {
+        toast('不支持的文件名：$name');
+        continue;
+      }
+      items.add((raw, name, type == FileSystemEntityType.directory));
+    }
+    if (items.isEmpty) return;
+
+    final jobs = [
+      for (final item in items)
+        TransferJob(
+          TransferKind.upload,
+          item.$2,
+          '${dstSession.title} · $remoteDir',
+          item.$3,
+        ),
+    ];
+    dstSession.transferring = true;
+    if (dstSession.ftp) {
+      transfer?.transferring = true;
+      leftTransfer?.transferring = true;
+    }
+    queueOwner.ft.jobs.insertAll(0, jobs);
+    queueOwner.ft.expanded = true;
+    refresh();
+    try {
+      for (var i = 0; i < jobs.length; i++) {
+        if (!sessions.contains(dstSession)) return;
+        final job = jobs[i];
+        final (localPath, name, isFolder) = items[i];
+        job.status = '上传中';
+        refresh();
+        try {
+          if (!dstSession.ready || !dstSession.files) throw '连接已关闭';
+          final size = await rpc(dstSession, 'upload', {
+            'path': joinPath(remoteDir, name, false),
+            'local': localPath,
+            'folder': isFolder,
+          });
+          final int skipped = isFolder ? size['skipped'] : 0;
+          job.failed = skipped > 0;
+          job.status = skipped > 0 ? '有跳过' : '已完成';
+          job.detail = bytes(isFolder ? size['bytes'] : size);
+          if (skipped > 0) job.detail += ' · 跳过 $skipped 个链接、特殊文件或不支持的名称';
+        } catch (e) {
+          job.status = '失败';
+          job.failed = true;
+          job.detail = '$e';
+        }
+        refresh();
+      }
+      if (sessions.contains(dstSession) &&
+          dstSession.files &&
+          dstSession.path == remoteDir) {
+        await ls(dstSession, remoteDir);
+      }
+      if (!dstSession.ftp) {
+        final failed = jobs.where((j) => j.failed).length;
+        toast(
+          failed == 0
+              ? '已上传 ${jobs.length} 项到 $remoteDir'
+              : '上传完成，其中 $failed 项失败或有跳过',
+        );
+      }
+    } finally {
+      dstSession.transferring = false;
+      if (dstSession.ftp) {
+        transfer?.transferring = false;
+        leftTransfer?.transferring = false;
+      }
+      refresh();
+    }
+  }
+
+  void onDragOutEvent(J m) {
+    final dragId = (m['dragId'] as num?)?.toInt();
+    final name = (m['name'] as String?) ?? '';
+    final state = (m['state'] as String?) ?? '';
+    if (dragId == null || name.isEmpty) return;
+    final run = dragOutRuns[dragId];
+    final queueOwner = transfer ?? active;
+    if (run == null || queueOwner == null) return;
+    var job = run.jobs[name];
+    if (job == null) {
+      job = TransferJob(
+        TransferKind.download,
+        name,
+        '拖出到系统',
+        false,
+        source: run.source,
+        dragId: dragId,
+      );
+      run.jobs[name] = job;
+      queueOwner.ft.jobs.insert(0, job);
+      queueOwner.ft.expanded = true;
+    }
+    switch (state) {
+      case 'start':
+        job.status = '下载中';
+      case 'done':
+        job.status = '已完成';
+        job.failed = false;
+        job.detail = bytes((m['bytes'] as num?)?.toInt() ?? 0);
+      case 'error':
+        job.status = '失败';
+        job.failed = true;
+        job.detail = '${m['error'] ?? '拖出失败'}';
+    }
+    refresh();
+  }
+
+  Future<void> startExternalDragOut(_DraggedFiles drag) async {
+    if (draggingOut || !(Platform.isWindows || Platform.isMacOS)) return;
+    draggingOut = true;
+    try {
+      if (drag.isLocal) {
+        final fullPaths = [
+          for (final f in drag.files) joinPath(drag.path, f['name'], true),
+        ];
+        final res = await platform.invokeMethod<String>('startDragOut', {
+          'kind': 'local',
+          'paths': fullPaths,
+        });
+        if (res != null && res.startsWith('error:')) {
+          toast(res.substring(6));
+        }
+        return;
+      }
+      final src = sessions.where((x) => x.id == drag.sessionId).firstOrNull;
+      if (src == null || !src.ready || !src.files) return;
+      final hasFolder = drag.files.any((f) => f['folder'] == true);
+      late final List<J> entries;
+      if (!hasFolder) {
+        entries = [
+          for (final f in drag.files)
+            <String, dynamic>{
+              'relPath': f['name'] as String,
+              'remotePath': joinPath(drag.path, f['name'] as String, false),
+              'folder': false,
+              'size': (f['size'] as num?)?.toInt() ?? 0,
+              'time': (f['time'] as num?)?.toInt() ?? 0,
+            },
+        ];
+      } else {
+        final walked = await rpc(src, 'walk', {
+          'path': drag.path,
+          'items': [
+            for (final f in drag.files)
+              {
+                'path': joinPath(drag.path, f['name'] as String, false),
+                'name': f['name'] as String,
+                'folder': f['folder'] == true,
+              },
+          ],
+          'maxEntries': 2000,
+          'maxDepth': 32,
+        });
+        entries = (walked['entries'] as List).cast<J>();
+        if (entries.isEmpty) {
+          toast('目录为空或无可拖出文件');
+          return;
+        }
+      }
+      final dragId = ++dragOutSerial;
+      if (dragOutRuns.length >= 64) {
+        dragOutRuns.remove(dragOutRuns.keys.first);
+      }
+      dragOutRuns[dragId] = (source: src.title, jobs: {});
+      final res = await platform.invokeMethod<String>('startDragOut', {
+        'kind': 'remote',
+        'sid': src.id,
+        'dragId': dragId,
+        'entries': entries,
+      });
+      if (res == 'unsupported') {
+        dragOutRuns.remove(dragId);
+        toast('当前平台暂不支持拖出远程文件，请使用下载按钮');
+      } else if (res != null && res.startsWith('error:')) {
+        dragOutRuns.remove(dragId);
+        toast(res.substring(6));
+      } else if (res != 'copied') {
+        dragOutRuns.remove(dragId);
+      }
+    } catch (e) {
+      toast(e);
+    } finally {
+      draggingOut = false;
+    }
+  }
+
   Widget band(
     double height,
     Color color,
@@ -431,7 +984,24 @@ extension _Transfer on _Desk {
 
   Widget transferView(Session s) {
     final t = s.ft;
-    final picker = s.host.isEmpty || !s.ready || t.switching;
+    final left = leftTransfer;
+    final leftPicker = t.leftPicking || (left != null && !left.ready);
+    final rightPicker = s.host.isEmpty || !s.ready;
+    final leftLabel = left == null
+        ? (t.leftPicking ? '选择远程/本地服务器' : '本地')
+        : (left.ready
+              ? sftpHostEndpoint(left)
+              : '${sftpHostEndpoint(left)} · ${left.status}');
+    final rightLabel = s.host.isEmpty
+        ? '选择远程服务器'
+        : (s.ready
+              ? sftpHostEndpoint(s)
+              : '${sftpHostEndpoint(s)} · ${s.status}');
+    final noticeText = s.notice.isNotEmpty && s.ready
+        ? s.notice
+        : (left != null && left.notice.isNotEmpty && left.ready
+              ? left.notice
+              : '');
     return Material(
       color: paper,
       child: LayoutBuilder(
@@ -440,13 +1010,35 @@ extension _Transfer on _Desk {
               box.maxWidth < 680 && box.maxHeight > box.maxWidth * .8 ||
               box.maxWidth < 545;
           final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-          final writingLocal = s.localBar.currentState?.editing == true;
+          final writingLeft = left == null
+              ? s.localBar.currentState?.editing == true
+              : left.remoteBar.currentState?.editing == true;
+          final writingRight = s.remoteBar.currentState?.editing == true;
+          bool focusInside(GlobalKey key) {
+            final root = key.currentContext;
+            final focus = FocusManager.instance.primaryFocus?.context;
+            if (root == null || focus == null) return false;
+            var inside = false;
+            focus.visitAncestorElements((el) {
+              if (el == root) {
+                inside = true;
+                return false;
+              }
+              return true;
+            });
+            return inside;
+          }
+
+          final leftFocused = focusInside(t.leftPickerKey);
           final hideLeft =
               stack &&
               keyboard &&
-              !writingLocal &&
-              (picker || s.remoteBar.currentState?.editing == true);
-          final hideRight = stack && keyboard && writingLocal;
+              !writingLeft &&
+              (writingRight || (rightPicker && (!leftPicker || !leftFocused)));
+          final hideRight =
+              stack &&
+              keyboard &&
+              (writingLeft || (leftPicker && (!rightPicker || leftFocused)));
 
           final queueH = compact
               ? 72.0
@@ -470,49 +1062,32 @@ extension _Transfer on _Desk {
                 rule(17),
                 space(12),
                 Expanded(
-                  child: txt(
-                    s.ready
-                        ? '${s.host['user']}@${s.host['ip']}:${s.host['port'] ?? 22}'
-                        : '新建连接',
-                    fs: 12.5,
+                  child: Tooltip(
+                    message: '$leftLabel  ⇄  $rightLabel',
+                    child: txt('$leftLabel  ⇄  $rightLabel', fs: 12.5),
                   ),
                 ),
-                if (s.notice.isNotEmpty && s.ready)
+                if (noticeText.isNotEmpty)
                   Flexible(
                     child: Tooltip(
-                      message: s.notice,
-                      child: txt(s.notice, c: red, fs: 12),
+                      message: noticeText,
+                      child: txt(noticeText, c: red, fs: 12),
                     ),
                   ),
-                if (s.ready && !t.switching)
-                  btn(
-                    L.server,
-                    '切换主机',
-                    s.transferring
-                        ? null
-                        : () {
-                            t.switching = true;
-                            t.query = '';
-                            refresh();
-                          },
-                    text: !compact,
-                    fs: 12.5,
-                  ),
-                if (s.host.isNotEmpty && (s.ready || s.status == '正在连接')) ...[
-                  space(4),
-                  tool(
-                    L.unplug,
-                    s.ready ? '断开 SFTP' : '取消连接',
-                    s.transferring ? null : () => disconnectTransfer(s),
-                    sz: 16,
-                  ),
-                ],
               ], pad: compact ? 10 : 18),
               Expanded(
                 child: Flex(
                   direction: stack ? Axis.vertical : Axis.horizontal,
                   children: [
-                    if (!hideLeft) Expanded(child: filePane(s, true)),
+                    if (!hideLeft)
+                      Expanded(
+                        child: leftPicker
+                            ? KeyedSubtree(
+                                key: t.leftPickerKey,
+                                child: serverPicker(s, left: true),
+                              )
+                            : filePane(s, true),
+                      ),
                     if (!hideLeft && !hideRight)
                       Container(
                         color: line,
@@ -521,10 +1096,10 @@ extension _Transfer on _Desk {
                       ),
                     if (!hideRight)
                       Expanded(
-                        child: picker
+                        child: rightPicker
                             ? KeyedSubtree(
                                 key: t.pickerKey,
-                                child: serverPicker(s),
+                                child: serverPicker(s, left: false),
                               )
                             : filePane(s, false),
                       ),
@@ -550,9 +1125,11 @@ extension _Transfer on _Desk {
       _sftpIdentities.containsKey(h['elevate']) &&
       h['elevate'] != '';
 
-  Widget serverPicker(Session s) {
+  Widget serverPicker(Session s, {bool left = false}) {
     final t = s.ft;
-    final q = t.query.trim().toLowerCase();
+    final target = left ? leftTransfer : s;
+    final rawQuery = left ? t.leftQuery : t.query;
+    final q = rawQuery.trim().toLowerCase();
     final hosts = (p['hosts'] as List)
         .cast<J>()
         .where(
@@ -561,54 +1138,85 @@ extension _Transfer on _Desk {
               .contains(q),
         )
         .toList();
-    final pending = s.host.isNotEmpty && !s.ready && s.status == '正在连接';
+    final showLocalOption =
+        left &&
+        (q.isEmpty ||
+            '本地'.contains(q) ||
+            '本地文件'.contains(q) ||
+            'local'.contains(q) ||
+            s.local.toLowerCase().contains(q));
+    final pending =
+        target != null &&
+        target.host.isNotEmpty &&
+        !target.ready &&
+        target.status == '正在连接';
     return Column(
       children: [
         band(compact ? 37 : 44, rail, [
           ico(L.server, size: 17),
           space(9),
-          Expanded(child: txt('远程服务器', weight: const FontWeight(560))),
-          if (t.switching && s.ready)
-            tool(L.x, '取消切换', () {
-              t.switching = false;
-              refresh();
-            }),
-        ]),
+          Expanded(
+            child: txt(
+              left ? '远程/本地服务器' : '远程服务器',
+              weight: const FontWeight(560),
+            ),
+          ),
+          if (pending)
+            tool(
+              L.unplug,
+              left ? '取消左侧连接' : '取消连接',
+              () => left ? disconnectLeftTransfer() : disconnectTransfer(s),
+              sz: 16,
+            ),
+        ], pad: compact ? 10 : 15),
         band(compact ? 36 : 39, paper, [
           ico(L.search, size: 16),
           space(10),
           Expanded(
             child: TextFormField(
-              key: ValueKey('sftp-search-${s.id}-${t.searchVersion}'),
-              initialValue: t.query,
+              key: ValueKey(
+                'sftp-search-${left ? 'left' : 'right'}-${target?.id ?? 0}-${left ? t.leftSearchVersion : t.searchVersion}',
+              ),
+              initialValue: rawQuery,
               onChanged: (v) {
-                t.query = v;
+                if (left) {
+                  t.leftQuery = v;
+                } else {
+                  t.query = v;
+                }
                 refresh();
               },
               style: style(fs: 13),
               cursorColor: green,
               decoration: InputDecoration(
                 isCollapsed: true,
-                hintText: '搜索主机或地址',
+                hintText: left ? '搜索本地或主机' : '搜索主机或地址',
                 hintStyle: style(c: muted),
                 border: InputBorder.none,
               ),
             ),
           ),
-          if (t.query.isNotEmpty)
+          if (rawQuery.isNotEmpty)
             tool(L.x, '清除搜索', () {
               final field = FocusManager.instance.primaryFocus;
               if (field?.hasFocus == true) field?.unfocus();
-              t.query = '';
-              s.ft.searchVersion++;
+              if (left) {
+                t.leftQuery = '';
+                t.leftSearchVersion++;
+              } else {
+                t.query = '';
+                t.searchVersion++;
+              }
               refresh();
             }),
         ], pad: 17),
         Expanded(
           child: ListView(
-            key: ValueKey('sftp-servers-${s.id}'),
+            key: ValueKey(
+              'sftp-servers-${left ? 'left' : 'right'}-${target?.id ?? 0}',
+            ),
             children: [
-              if (s.host.isNotEmpty && !s.ready)
+              if (target != null && target.host.isNotEmpty && !target.ready)
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 18,
@@ -618,7 +1226,7 @@ extension _Transfer on _Desk {
                     children: [
                       Flexible(
                         child: txt(
-                          '${s.title} · ${s.status}',
+                          '${target.title} · ${target.status}',
                           c: pending ? muted : red,
                           lines: 3,
                         ),
@@ -626,7 +1234,11 @@ extension _Transfer on _Desk {
                       if (pending) ...[
                         space(8),
                         SizedBox.square(
-                          key: const ValueKey('sftp-connecting-spinner'),
+                          key: ValueKey(
+                            left
+                                ? 'sftp-left-connecting-spinner'
+                                : 'sftp-connecting-spinner',
+                          ),
                           dimension: 13,
                           child: CircularProgressIndicator(
                             strokeWidth: 1.8,
@@ -637,9 +1249,42 @@ extension _Transfer on _Desk {
                     ],
                   ),
                 ),
+              if (showLocalOption)
+                InkWell(
+                  key: const ValueKey('sftp-left-pick-local'),
+                  onTap: pending ? null : () => replaceLeftTransfer(null),
+                  child: Container(
+                    height: compact ? 54 : 60,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    decoration: BoxDecoration(border: ruleBelow),
+                    child: Row(
+                      children: [
+                        ico(L.monitor, size: 19, c: green),
+                        space(12),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              txt('本地', weight: const FontWeight(550)),
+                              space(3),
+                              txt(
+                                s.local.isEmpty ? core.staging : s.local,
+                                fs: 11.5,
+                                c: muted,
+                              ),
+                            ],
+                          ),
+                        ),
+                        gap,
+                        ico(L.chevronRight, size: 16, c: ink),
+                      ],
+                    ),
+                  ),
+                ),
               for (final h in hosts)
                 InkWell(
-                  onTap: pending ? null : () => start(h, true),
+                  onTap: pending ? null : () => start(h, true, left: left),
                   child: Container(
                     height: compact ? 54 : 60,
                     padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -675,7 +1320,7 @@ extension _Transfer on _Desk {
                     ),
                   ),
                 ),
-              if (hosts.isEmpty && q.isNotEmpty)
+              if (hosts.isEmpty && !showLocalOption && q.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(19, 18, 19, 0),
                   child: txt('未找到匹配的主机', c: muted, fs: 12),
@@ -725,7 +1370,7 @@ extension _Transfer on _Desk {
                 tool(
                   L.trash2,
                   '清空记录',
-                  s.transferring
+                  sftpBusy
                       ? null
                       : () {
                           t.jobs.clear();
@@ -755,21 +1400,29 @@ extension _Transfer on _Desk {
                     itemCount: t.jobs.length,
                     itemBuilder: (_, i) {
                       final job = t.jobs[i];
+                      final icon = switch (job.kind) {
+                        TransferKind.upload => L.upload,
+                        TransferKind.download => L.download,
+                        TransferKind.relay => L.arrowRightLeft,
+                      };
+                      final displayName = job.source.isNotEmpty
+                          ? '${job.source} · ${job.name}'
+                          : job.name;
                       return InkWell(
                         onTap: job.detail.isEmpty
                             ? null
-                            : () => toast('${job.name} · ${job.detail}'),
+                            : () => toast('$displayName · ${job.detail}'),
                         child: band(
                           compact ? 35 : 30,
                           Colors.transparent,
                           [
-                            ico(job.upload ? L.upload : L.download, size: 15),
+                            ico(icon, size: 15),
                             gap,
                             Expanded(
                               flex: 10,
                               child: Tooltip(
-                                message: job.name,
-                                child: txt(job.name, c: muted, fs: 12),
+                                message: displayName,
+                                child: txt(displayName, c: muted, fs: 12),
                               ),
                             ),
                             gap,

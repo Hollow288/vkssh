@@ -2,9 +2,10 @@ import Cocoa
 import FlutterMacOS
 import Security
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSDraggingDestination {
   private static let keychainService = "io.github.Hollow288.vkssh"
   private static let keychainAccount = "desk.local.v1"
+  private var deviceChannel: FlutterMethodChannel?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -13,11 +14,13 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    registerForDraggedTypes([.fileURL])
 
     let channel = FlutterMethodChannel(
       name: "dev.vkssh/device",
       binaryMessenger: flutterViewController.engine.binaryMessenger
     )
+    deviceChannel = channel
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else {
         result(FlutterError(code: "window", message: "窗口已关闭", details: nil))
@@ -36,12 +39,59 @@ class MainFlutterWindow: NSWindow {
         self.pickPath(directories: true, result: result)
       case "saveDocument":
         self.savePath(suggestedName: call.arguments as? String, result: result)
+      case "startDragOut":
+        result("unsupported")
       default:
         result(FlutterMethodNotImplemented)
       }
     }
 
     super.awakeFromNib()
+  }
+
+  private func dragCoordinates(_ sender: NSDraggingInfo) -> (Double, Double) {
+    let pt = sender.draggingLocation
+    let local = contentView?.convert(pt, from: nil) ?? pt
+    let height = contentView?.bounds.height ?? frame.height
+    let scale = Double(backingScaleFactor)
+    return (Double(local.x) * scale, Double(height - local.y) * scale)
+  }
+
+  private func droppedFilePaths(_ sender: NSDraggingInfo) -> [String] {
+    let urls = sender.draggingPasteboard.readObjects(
+      forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]
+    ) as? [URL] ?? []
+    return urls.filter { $0.isFileURL }.map { $0.path }
+  }
+
+  func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard !droppedFilePaths(sender).isEmpty else { return [] }
+    let (x, y) = dragCoordinates(sender)
+    deviceChannel?.invokeMethod("externalDrag", arguments: ["phase": "over", "x": x, "y": y])
+    return .copy
+  }
+
+  func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard !droppedFilePaths(sender).isEmpty else { return [] }
+    let (x, y) = dragCoordinates(sender)
+    deviceChannel?.invokeMethod("externalDrag", arguments: ["phase": "over", "x": x, "y": y])
+    return .copy
+  }
+
+  func draggingExited(_ sender: NSDraggingInfo?) {
+    deviceChannel?.invokeMethod("externalDrag", arguments: ["phase": "leave", "x": 0.0, "y": 0.0])
+  }
+
+  func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    let paths = droppedFilePaths(sender)
+    guard !paths.isEmpty else { return false }
+    let (x, y) = dragCoordinates(sender)
+    deviceChannel?.invokeMethod(
+      "externalDrag",
+      arguments: ["phase": "drop", "x": x, "y": y, "paths": paths]
+    )
+    return true
   }
 
   private func loadStorage() throws -> [String: String] {

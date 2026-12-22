@@ -284,18 +284,30 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   J? draft;
   int draftNo = 0;
   Widget? _closingEditor;
-  String? _lastHostTapId;
-  Timer? _hostTapTimer;
   late final AnimationController editorAnim;
   late final CurvedAnimation editorCurve;
   double get currentEditorWidth =>
       !compact ? editorWidth * editorCurve.value : 0.0;
   final terminals = <Session>[];
   Session? transfer;
-  Iterable<Session> get sessions => [...terminals, ?transfer];
+  Session? leftTransfer;
+  Iterable<Session> get sessions => [...terminals, ?transfer, ?leftTransfer];
   bool get hasSessions =>
-      terminals.isNotEmpty || transfer?.host.isNotEmpty == true;
+      terminals.isNotEmpty ||
+      transfer?.host.isNotEmpty == true ||
+      leftTransfer?.host.isNotEmpty == true;
   final advancedKey = GlobalKey();
+  final leftPaneKey = GlobalKey();
+  final rightPaneKey = GlobalKey();
+  final dockPaneKey = GlobalKey();
+  String? externalDropTarget;
+  bool draggingOut = false;
+  bool dragOutHandedOff = false;
+  Offset? dragOutOrigin;
+  Offset? dragOutPointer;
+  int dragOutSerial = 0;
+  final Map<int, ({String source, Map<String, TransferJob> jobs})> dragOutRuns =
+      {};
   MenuController? openMenu;
   bool exiting = false;
   AppLifecycleListener? exitListener;
@@ -335,9 +347,14 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
               : AppExitResponse.cancel;
         },
       );
+    }
+    if (core.desktopWindow || Platform.isMacOS) {
       platform.setMethodCallHandler((call) async {
-        if (call.method == 'maximized' && mounted) {
+        if (!mounted) return;
+        if (call.method == 'maximized') {
           setState(() => maximized = call.arguments == true);
+        } else if (call.method == 'externalDrag' && call.arguments is Map) {
+          handleExternalDrag(Map<String, dynamic>.from(call.arguments as Map));
         }
       });
     }
@@ -396,9 +413,6 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
 
   void closeDraft({bool immediate = false}) {
     draft = null;
-    _hostTapTimer?.cancel();
-    _hostTapTimer = null;
-    _lastHostTapId = null;
     if (immediate || compact) {
       editorAnim.value = 0;
       _closingEditor = null;
@@ -425,6 +439,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
     }
     terminals.clear();
     transfer = null;
+    leftTransfer = null;
     active = null;
     editOrigin = null;
   }
@@ -432,9 +447,10 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   @override
   void dispose() {
     exitListener?.dispose();
-    if (core.desktopWindow) platform.setMethodCallHandler(null);
+    if (core.desktopWindow || Platform.isMacOS) {
+      platform.setMethodCallHandler(null);
+    }
     FocusManager.instance.removeEarlyKeyEventHandler(menuShortcut);
-    _hostTapTimer?.cancel();
     editorCurve.dispose();
     editorAnim.dispose();
     tabScroll.dispose();

@@ -9,6 +9,7 @@ class _PathBar extends StatefulWidget {
     required this.path,
     required this.entries,
     required this.navigate,
+    this.sideId,
   });
   final _Desk desk;
   final Session session;
@@ -16,6 +17,7 @@ class _PathBar extends StatefulWidget {
   final String path;
   final List<(String, String)> entries;
   final ValueChanged<String> navigate;
+  final String? sideId;
 
   @override
   State<_PathBar> createState() => _PathBarState();
@@ -26,7 +28,7 @@ class _PathBarState extends State<_PathBar> {
   final focus = FocusNode(debugLabel: 'Directory path');
   bool editing = false;
   String base = '';
-  String get side => widget.local ? 'local' : 'remote';
+  String get side => widget.sideId ?? (widget.local ? 'local' : 'remote');
 
   @override
   void initState() {

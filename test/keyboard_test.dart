@@ -106,7 +106,14 @@ void main() {
           },
         ),
       );
-      await tap(find.byTooltip('SSH 连接'));
+      final keyboardCard = find.byKey(
+        ValueKey("record-${profile['hosts'][0]['id']}"),
+      );
+      await tester.tap(keyboardCard);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(keyboardCard);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
       await waitFor(() => find.text('信任并连接').evaluate().isNotEmpty);
       await tester.pumpAndSettle();
       await tap(find.text('信任并连接'));
@@ -153,6 +160,7 @@ void main() {
         await File('${core.staging}/b.txt').writeAsString('second');
       });
       await tap(find.text('SFTP'));
+      await tap(find.byKey(const ValueKey('sftp-left-pick-local')));
       await waitFor(() => find.text('a.txt').evaluate().isNotEmpty);
       await tap(find.byTooltip('全选'));
       expect(find.textContaining('已选 2'), findsOneWidget);
@@ -226,8 +234,8 @@ void main() {
 
       // Drive the actual Dart -> DLL -> SSH permission prompt, and return a
       // synthetic test response unrelated to the SSH authentication secret.
-      await tap(find.text('主机'));
-      await tap(find.byTooltip('SFTP 连接').last, settle: false);
+      await tap(find.byTooltip('断开 SFTP'));
+      await tap(find.text('SFTP fixture'), settle: false);
       await waitFor(() => find.text('sudo 密码（仅本次）').evaluate().isNotEmpty);
       await tester.pump(const Duration(milliseconds: 250));
       await tester.enterText(find.byType(TextFormField).last, 'fixture-answer');

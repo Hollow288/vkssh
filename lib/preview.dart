@@ -65,7 +65,9 @@ extension _FilePreview on _Desk {
   }
 
   Future<void> openEditor(Session s, bool disk, String path, J f) async {
-    if (f['folder'] == true || !s.ft.allowed(f) || s.transferring) return;
+    if (f['folder'] == true || !s.ft.allowed(f) || s.transferring || sftpBusy) {
+      return;
+    }
     final name = f['name'] as String;
     final file = joinPath(path, name, disk);
     final content = editableContent(s, disk, file);
@@ -205,7 +207,14 @@ extension _FilePreview on _Desk {
     }
   }
 
-  Future<void> openPreview(Session s, bool disk, String path, J f) async {
+  Future<void> openPreview(
+    Session s,
+    bool disk,
+    String path,
+    J f, {
+    Session? transferOwner,
+    bool? fromLeft,
+  }) async {
     final name = f['name'] as String;
     final file = joinPath(path, name, disk);
     ui_image.Image? picture;
@@ -221,7 +230,14 @@ extension _FilePreview on _Desk {
       return value;
     });
     final size = MediaQuery.sizeOf(context);
-    final action = disk ? '上传' : '下载';
+    final owner = transferOwner ?? s;
+    final leftSide = fromLeft ?? disk;
+    final canSend = owner.ftp && owner == this.transfer
+        ? canTransfer(owner)
+        : canTransfer(s);
+    final (actionIcon, actionLabel, _) = owner.ftp && owner == this.transfer
+        ? transferVerb(owner, leftSide)
+        : (disk ? L.upload : L.download, disk ? '上传' : '下载', '');
     final route = DialogRoute<bool>(
       context: context,
       builder: (ctx) => Dialog(
@@ -332,10 +348,10 @@ extension _FilePreview on _Desk {
                       fs: 12,
                     ),
                   ),
-                  if (canTransfer(s))
+                  if (canSend)
                     btn(
-                      disk ? L.upload : L.download,
-                      action,
+                      actionIcon,
+                      actionLabel,
                       () => Navigator.pop(ctx, true),
                       text: true,
                       primary: true,
@@ -361,9 +377,13 @@ extension _FilePreview on _Desk {
     });
     if (transfer == true &&
         mounted &&
-        active == s &&
+        active == owner &&
         (disk ? s.local : s.path) == path) {
-      await sendFiles(s, disk, [f]);
+      if (owner.ftp && owner == this.transfer) {
+        await transferBetween(owner, leftSide, [f]);
+      } else {
+        await sendFiles(s, disk, [f]);
+      }
     }
   }
 }

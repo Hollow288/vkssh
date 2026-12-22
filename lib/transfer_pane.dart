@@ -1,14 +1,22 @@
 part of 'main.dart';
 
-typedef _DraggedFiles = ({int session, bool local, String path, List<J> files});
+typedef _DraggedFiles = ({
+  bool fromLeft,
+  int sessionId,
+  bool isLocal,
+  String path,
+  List<J> files,
+});
 
 extension _TransferPane on _Desk {
   Widget panePath(
     Session s,
     bool disk,
     String path,
-    void Function(String) goTo,
-  ) {
+    void Function(String) goTo, {
+    Key? barKey,
+    String? sideId,
+  }) {
     final entries = <(String, String)>[];
     if (!disk || inStage(path) || path.isEmpty) {
       var dest = disk ? core.staging : '/';
@@ -32,45 +40,53 @@ extension _TransferPane on _Desk {
       entries.insert(0, (d.path, d.path));
     }
     return _PathBar(
-      key: disk ? s.localBar : s.remoteBar,
+      key: barKey ?? (disk ? s.localBar : s.remoteBar),
       desk: this,
       session: s,
       local: disk,
+      sideId: sideId,
       entries: entries,
       path: path,
       navigate: goTo,
     );
   }
 
-  Widget filePane(Session s, bool disk) {
+  Widget filePane(Session s, bool isLeft) {
     final t = s.ft;
-    final path = disk ? s.local : s.path;
+    final leftRemote = isLeft ? leftTransfer : null;
+    final disk = isLeft && leftRemote == null;
+    final paneSession = leftRemote ?? s;
+    final path = disk ? s.local : paneSession.path;
     final staged = disk && (inStage(path) || path.isEmpty);
-    final rows = (disk ? s.disk : s.remote);
-    final showHidden = !t.hideHidden.contains(disk);
+    final rows = disk ? s.disk : paneSession.remote;
+    final showHidden = !t.hideHidden.contains(isLeft);
     final visible = rows.where((f) => showHidden || !t.hidden(f)).toList();
-    final selected = t.selected(disk);
-    final selectable = visible.where(t.allowed).toList();
+    final selected = paneSession.ft.selected(disk);
+    final selectable = visible.where(paneSession.ft.allowed).toList();
     final chosen = selectable
         .where((f) => selected.contains(f['name']))
         .toList();
-    final action = disk ? '上传' : '下载';
+    final (actionIcon, actionLabel, _) = transferVerb(s, isLeft);
     final ready = canTransfer(s);
-    final remoteRoot = s.home.isEmpty ? '/' : s.home;
-    final String user = s.host['user'] ?? '';
+    final canDragOut = !compact && (Platform.isWindows || Platform.isMacOS);
+    final remoteRoot = paneSession.home.isEmpty ? '/' : paneSession.home;
+    final String user = paneSession.host['user'] ?? '';
+    final paneTag = isLeft ? 'left' : 'right';
+    final pathSideId = disk ? 'local' : (isLeft ? 'left-remote' : 'remote');
+
     void navigate(String dest) {
-      if (!sessions.contains(s) || dest.isEmpty) return;
+      if (!sessions.contains(paneSession) || dest.isEmpty) return;
       if (disk) {
         loadLocal(s, dest);
-      } else if (s.files) {
-        ls(s, dest);
+      } else if (paneSession.files) {
+        ls(paneSession, dest);
       }
     }
 
     Future<void> newFolder() async {
       if (path.isEmpty) return;
       final n = await ask('新建目录', '文件夹名称');
-      if (!sessions.contains(s) || n == null) return;
+      if (!sessions.contains(paneSession) || n == null) return;
       if (n.trim().isEmpty ||
           n == '.' ||
           n == '..' ||
@@ -84,7 +100,7 @@ extension _TransferPane on _Desk {
         if (disk) {
           await Directory(dest).create();
         } else {
-          await rpc(s, 'mkdir', {'path': dest});
+          await rpc(paneSession, 'mkdir', {'path': dest});
         }
         navigate(path);
       } catch (e) {
@@ -97,18 +113,22 @@ extension _TransferPane on _Desk {
         final slim = box.maxWidth < 530;
         final pad = compact ? 8.0 : 12.0;
         final w = box.maxWidth - pad * 2;
+        final viewSize = MediaQuery.sizeOf(context);
         Widget cell(J? f) {
           final head = f == null;
           final name = head ? '名称' : f['name'] as String;
           final folder = !head && f['folder'] == true;
-          final targeted = !head && t.menuTarget == (disk, path, name);
+          final targeted =
+              !head && t.menuTarget == (paneSession.id, disk, path, name);
           final foreground = targeted ? onFileSelection : null;
           final faint = !head && t.hidden(f);
           final dim = tone(
             'weak',
             dark ? const Color(0xff939ba5) : const Color(0xff687581),
           );
-          final checkable = head ? selectable.isNotEmpty : t.allowed(f);
+          final checkable = head
+              ? selectable.isNotEmpty
+              : paneSession.ft.allowed(f);
           final checked = head
               ? chosen.isNotEmpty && chosen.length == selectable.length
               : selected.contains(name);
@@ -128,11 +148,22 @@ extension _TransferPane on _Desk {
           }
 
           void enter() {
-            if (head || !checkable || (disk ? s.local : s.path) != path) return;
+            if (head ||
+                !checkable ||
+                (disk ? s.local : paneSession.path) != path) {
+              return;
+            }
             if (folder) {
               navigate(joinPath(path, name, disk));
             } else {
-              openPreview(s, disk, path, f);
+              openPreview(
+                paneSession,
+                disk,
+                path,
+                f,
+                transferOwner: s,
+                fromLeft: isLeft,
+              );
             }
           }
 
@@ -275,12 +306,52 @@ extension _TransferPane on _Desk {
             ),
           );
           if (head) return row;
-          if (!checkable || !ready) {
-            return fileMenuRegion(s, disk, path, f, row);
+
+          Widget wrappedRow = row;
+          if (folder && checkable) {
+            final subDir = joinPath(path, name, disk);
+            wrappedRow = DragTarget<_DraggedFiles>(
+              onWillAcceptWithDetails: (d) =>
+                  ready &&
+                  d.data.fromLeft != isLeft &&
+                  d.data.path ==
+                      (d.data.fromLeft
+                          ? (leftTransfer?.path ?? s.local)
+                          : s.path),
+              onAcceptWithDetails: (d) => transferBetween(
+                s,
+                d.data.fromLeft,
+                d.data.files,
+                targetDir: subDir,
+              ),
+              builder: (_, items, _) => Container(
+                foregroundDecoration: items.isEmpty
+                    ? null
+                    : BoxDecoration(
+                        border: Border.all(color: green, width: 1.5),
+                        color: activeBg,
+                      ),
+                child: row,
+              ),
+            );
           }
+
+          if (!checkable || sftpBusy || (!ready && !canDragOut)) {
+            return fileMenuRegion(
+              paneSession,
+              disk,
+              path,
+              f,
+              wrappedRow,
+              transferOwner: s,
+              fromLeft: isLeft,
+            );
+          }
+
           final data = (
-            session: s.id,
-            local: disk,
+            fromLeft: isLeft,
+            sessionId: paneSession.id,
+            isLocal: disk,
             path: path,
             files: checked ? chosen : [f],
           );
@@ -300,29 +371,86 @@ extension _TransferPane on _Desk {
               ? LongPressDraggable<_DraggedFiles>(
                   data: data,
                   feedback: feedback,
-                  child: row,
+                  child: wrappedRow,
                 )
-              : Draggable<_DraggedFiles>(
-                  data: data,
-                  feedback: feedback,
-                  child: row,
+              : Listener(
+                  onPointerDown: canDragOut
+                      ? (e) {
+                          dragOutOrigin = e.position;
+                          dragOutPointer = e.position;
+                          dragOutHandedOff = false;
+                        }
+                      : null,
+                  onPointerMove: canDragOut
+                      ? (e) {
+                          dragOutPointer = e.position;
+                        }
+                      : null,
+                  child: Draggable<_DraggedFiles>(
+                    data: data,
+                    feedback: feedback,
+                    onDragStarted: () {
+                      dragOutHandedOff = false;
+                    },
+                    onDragEnd: (_) {
+                      dragOutOrigin = null;
+                      dragOutPointer = null;
+                      dragOutHandedOff = false;
+                    },
+                    onDraggableCanceled: (_, _) {
+                      dragOutOrigin = null;
+                      dragOutPointer = null;
+                      dragOutHandedOff = false;
+                    },
+                    onDragUpdate: canDragOut
+                        ? (details) {
+                            if (dragOutHandedOff || draggingOut) return;
+                            final pos =
+                                dragOutPointer ?? details.globalPosition;
+                            final origin = dragOutOrigin ??= pos;
+                            if ((pos - origin).distance < 12) return;
+                            final nearEdge =
+                                pos.dx <= 2 ||
+                                pos.dy <= 2 ||
+                                pos.dx >= viewSize.width - 2 ||
+                                pos.dy >= viewSize.height - 2;
+                            if (nearEdge) {
+                              dragOutHandedOff = true;
+                              unawaited(startExternalDragOut(data));
+                            }
+                          }
+                        : null,
+                    child: wrappedRow,
+                  ),
                 );
-          return fileMenuRegion(s, disk, path, f, draggable);
+          return fileMenuRegion(
+            paneSession,
+            disk,
+            path,
+            f,
+            draggable,
+            transferOwner: s,
+            fromLeft: isLeft,
+          );
         }
 
-        final title = disk ? (staged ? '本地暂存' : '本地文件') : s.title;
         final pane = Column(
           children: [
             band(compact ? 37 : 44, rail, [
               disk
                   ? ico(L.monitor, size: 18)
-                  : hostGlyph(s.host, size: 18, fallbackColor: muted),
+                  : hostGlyph(paneSession.host, size: 18, fallbackColor: muted),
               space(9),
-              Expanded(child: txt(title, weight: const FontWeight(560))),
+              Expanded(
+                child: txt(
+                  disk ? '本地' : paneSession.title,
+                  weight: const FontWeight(560),
+                ),
+              ),
               if (disk) ...[
                 if (!staged)
                   tool(L.archive, '本地暂存', () => navigate(core.staging)),
-                if (core.supportsFolderPicker) ...[
+                if (core.supportsFolderPicker)
                   tool(
                     L.folderInput,
                     '打开本地文件夹',
@@ -330,44 +458,54 @@ extension _TransferPane on _Desk {
                     sz: 17,
                     c: ink,
                   ),
-                  space(9),
-                ],
+                space(2),
                 tool(
-                  L.filePlus,
-                  '选择本地文件',
-                  () => pickLocal(s, false),
-                  sz: 17,
-                  c: ink,
+                  L.unplug,
+                  '断开本地',
+                  sftpBusy ? null : disconnectLeftTransfer,
+                  sz: 16,
                 ),
               ] else ...[
                 gap,
                 ico(
-                  s.ft.sudo || user == 'root' ? L.shieldCheck : L.userRound,
+                  paneSession.ft.sudo || user == 'root'
+                      ? L.shieldCheck
+                      : L.userRound,
                   size: 14,
                   c: green,
                 ),
                 space(5),
                 ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: box.maxWidth * .51),
+                  constraints: BoxConstraints(maxWidth: box.maxWidth * .38),
                   child: Tooltip(
-                    message: s.ft.sudo
+                    message: paneSession.ft.sudo
                         ? 'SSH · $user    SFTP · sudo → root'
                         : user,
                     child: txt(
-                      s.ft.sudo ? '$user → root (sudo)' : user,
+                      paneSession.ft.sudo ? '$user → root (sudo)' : user,
                       c: green,
                       fs: 12,
                     ),
                   ),
                 ),
-                space(7),
+                space(4),
+                tool(
+                  L.unplug,
+                  isLeft ? '断开左侧 SFTP' : '断开 SFTP',
+                  sftpBusy
+                      ? null
+                      : () => isLeft
+                            ? disconnectLeftTransfer()
+                            : disconnectTransfer(s),
+                  sz: 16,
+                ),
               ],
             ], pad: compact ? 10 : 15),
             band(compact ? 36 : 39, paper, [
               tool(L.arrowUp, '上一级目录', () {
                 if (path.isEmpty ||
                     path == '/' ||
-                    disk && path == core.staging) {
+                    (disk && path == core.staging)) {
                   return;
                 }
                 navigate(
@@ -387,16 +525,25 @@ extension _TransferPane on _Desk {
               space(compact ? 5 : 11),
               rule(),
               space(compact ? 4 : 10),
-              Expanded(child: panePath(s, disk, path, navigate)),
+              Expanded(
+                child: panePath(
+                  paneSession,
+                  disk,
+                  path,
+                  navigate,
+                  barKey: disk ? s.localBar : paneSession.remoteBar,
+                  sideId: pathSideId,
+                ),
+              ),
               tool(
                 showHidden ? L.eyeOff : L.eye,
                 showHidden ? '不显示隐藏文件' : '显示隐藏文件',
                 () {
                   if (showHidden) {
-                    t.hideHidden.add(disk);
-                    t.reconcile(disk, rows);
+                    t.hideHidden.add(isLeft);
+                    paneSession.ft.reconcile(disk, rows, hideHidden: true);
                   } else {
-                    t.hideHidden.remove(disk);
+                    t.hideHidden.remove(isLeft);
                   }
                   refresh();
                 },
@@ -417,7 +564,7 @@ extension _TransferPane on _Desk {
             ], pad: compact ? 5 : 10),
             cell(null),
             Expanded(
-              child: !disk && s.loading && visible.isEmpty
+              child: !disk && paneSession.loading && visible.isEmpty
                   ? Center(
                       child: SizedBox.square(
                         dimension: 18,
@@ -436,7 +583,9 @@ extension _TransferPane on _Desk {
                             ico(L.folderOpen, size: compact ? 23 : 28),
                             space(compact ? 4 : 10),
                             txt(
-                              !disk && s.notice.isNotEmpty ? s.notice : '空目录',
+                              !disk && paneSession.notice.isNotEmpty
+                                  ? paneSession.notice
+                                  : '空目录',
                               fs: 12.5,
                               c: muted,
                               lines: 2,
@@ -446,7 +595,7 @@ extension _TransferPane on _Desk {
                       ),
                     )
                   : ListView.builder(
-                      key: ValueKey(('rows', s.id, disk, path)),
+                      key: ValueKey(('rows', paneSession.id, isLeft, disk, path)),
                       itemCount: visible.length,
                       itemBuilder: (_, i) => cell(visible[i]),
                     ),
@@ -480,20 +629,25 @@ extension _TransferPane on _Desk {
                         toast(e);
                       }
                     }),
-                  Opacity(
-                    opacity: ready && chosen.isNotEmpty ? 1 : .4,
-                    child: btn(
-                      disk ? L.upload : L.download,
-                      action,
-                      ready && chosen.isNotEmpty
-                          ? () => sendFiles(s, disk, chosen)
-                          : null,
-                      primary: ready && chosen.isNotEmpty,
-                      fill: hoverFill,
-                      h: compact ? 34 : 30,
-                      sz: 15,
-                      text: true,
-                      fs: 12,
+                  Tooltip(
+                    message: ready
+                        ? '$actionLabel到 ${transferTargetSummary(s, isLeft)}'
+                        : actionLabel,
+                    child: Opacity(
+                      opacity: ready && chosen.isNotEmpty ? 1 : .4,
+                      child: btn(
+                        actionIcon,
+                        actionLabel,
+                        ready && chosen.isNotEmpty
+                            ? () => transferBetween(s, isLeft, chosen)
+                            : null,
+                        primary: ready && chosen.isNotEmpty,
+                        fill: hoverFill,
+                        h: compact ? 34 : 30,
+                        sz: 15,
+                        text: true,
+                        fs: 12,
+                      ),
                     ),
                   ),
                 ],
@@ -501,15 +655,20 @@ extension _TransferPane on _Desk {
             ),
           ],
         );
+        final externalHover = externalDropTarget == paneTag;
         return DragTarget<_DraggedFiles>(
           onWillAcceptWithDetails: (d) =>
               ready &&
-              d.data.session == s.id &&
-              d.data.local != disk &&
-              d.data.path == (disk ? s.path : s.local),
-          onAcceptWithDetails: (d) => sendFiles(s, !disk, d.data.files),
+              d.data.fromLeft != isLeft &&
+              d.data.path ==
+                  (d.data.fromLeft
+                      ? (leftTransfer?.path ?? s.local)
+                      : s.path),
+          onAcceptWithDetails: (d) =>
+              transferBetween(s, d.data.fromLeft, d.data.files),
           builder: (_, items, _) => Container(
-            foregroundDecoration: items.isEmpty
+            key: isLeft ? leftPaneKey : rightPaneKey,
+            foregroundDecoration: items.isEmpty && !externalHover
                 ? null
                 : BoxDecoration(
                     border: Border.all(color: green, width: 2),

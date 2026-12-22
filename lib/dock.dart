@@ -380,7 +380,7 @@ extension _Dock on _Desk {
   Widget directoryRow(Session s, J? f, double width) {
     final header = f == null;
     final path = s.path;
-    final targeted = !header && s.ft.menuTarget == (false, path, f['name']);
+    final targeted = !header && s.ft.menuTarget == (s.id, false, path, f['name']);
     final foreground = targeted ? onFileSelection : null;
     final dense = !compact && MediaQuery.sizeOf(context).height <= 795;
     final slim = width < 560;
@@ -561,39 +561,51 @@ extension _Dock on _Desk {
         : (s.listing.search ?? '').isEmpty
         ? '空目录'
         : '未找到匹配的文件';
-    return Material(
-      color: paper,
-      child: Column(
-        children: [
-          fileTools(s, width),
-          directoryRow(s, null, width),
-          if (list.isNotEmpty && s.notice.isNotEmpty)
-            txt(s.notice, c: warn, fs: 12),
-          Expanded(
-            child: list.isEmpty
-                ? SingleChildScrollView(
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 24, bottom: 12),
-                      child: Column(
-                        children: [
-                          ico(
-                            s.notice.isNotEmpty ? L.circleAlert : L.folderOpen,
-                            size: 28,
-                          ),
-                          space(9),
-                          txt(message, c: muted, lines: 2),
-                        ],
+    final dropping = externalDropTarget == 'dock';
+    return Container(
+      key: dockPaneKey,
+      foregroundDecoration: dropping
+          ? BoxDecoration(
+              border: Border.all(color: green, width: 2),
+              color: activeBg,
+            )
+          : null,
+      child: Material(
+        color: paper,
+        child: Column(
+          children: [
+            fileTools(s, width),
+            directoryRow(s, null, width),
+            if (list.isNotEmpty && s.notice.isNotEmpty)
+              txt(s.notice, c: warn, fs: 12),
+            Expanded(
+              child: list.isEmpty
+                  ? SingleChildScrollView(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 24, bottom: 12),
+                        child: Column(
+                          children: [
+                            ico(
+                              s.notice.isNotEmpty
+                                  ? L.circleAlert
+                                  : L.folderOpen,
+                              size: 28,
+                            ),
+                            space(9),
+                            txt(message, c: muted, lines: 2),
+                          ],
+                        ),
                       ),
+                    )
+                  : ListView.builder(
+                      key: ValueKey('list-${s.id}-${s.path}'),
+                      primary: false,
+                      itemCount: list.length,
+                      itemBuilder: (_, i) => directoryRow(s, list[i], width),
                     ),
-                  )
-                : ListView.builder(
-                    key: ValueKey('list-${s.id}-${s.path}'),
-                    primary: false,
-                    itemCount: list.length,
-                    itemBuilder: (_, i) => directoryRow(s, list[i], width),
-                  ),
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }

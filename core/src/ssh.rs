@@ -554,7 +554,23 @@ fn bash_command(dark: bool) -> String {
     let inner = format!("bash --rcfile <(printf '%s\\n' {}) -i", sh_quote(&rc));
     format!("bash -c {}", sh_quote(&inner))
 }
+struct SftpGuard(u64);
+impl Drop for SftpGuard {
+    fn drop(&mut self) {
+        unregister_sftp(self.0);
+    }
+}
+
+pub(crate) async fn fetch_remote_file(
+    s: &SftpSession,
+    remote_path: &str,
+    local_path: &std::path::Path,
+) -> Result<u64> {
+    files::fetch_remote_file(s, remote_path, local_path).await
+}
+
 pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
+    let _sftp_guard = SftpGuard(sid);
     let elevated = m["kind"] == "ftp"
         && m["host"]["user"] != "root"
         && !strval(&m["host"], "elevate").is_empty();
@@ -590,10 +606,11 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
     if elevated {
         let path = strval(&m["host"], "elevate").to_owned();
         drop(m);
-        let s = sudo_sftp::open(sid, &conn, &path, diag_rx, &mut rx).await?;
+        let s = Arc::new(sudo_sftp::open(sid, &conn, &path, diag_rx, &mut rx).await?);
         // sudo retains the login directory. Provide an explicit, navigable
         // root home after the server accepts the dedicated subsystem.
-        files = Some(Arc::new(s));
+        register_sftp(sid, s.clone());
+        files = Some(s);
         emit(json!({"sid":sid,"event":"files","home":"/root","sudo":true}));
     } else {
         drop(m);
@@ -601,10 +618,11 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
         let cf = conn.clone();
         tasks.spawn(async move {
             let res = timeout(Duration::from_secs(18), async {
-                let s = service(&cf).await?;
+                let s = Arc::new(service(&cf).await?);
                 let home = s.canonicalize(".").await?;
+                register_sftp(sid, s.clone());
                 files_tx
-                    .send(Arc::new(s))
+                    .send(s)
                     .await
                     .map_err(|_| anyhow!("连接结束"))?;
                 Ok::<_, anyhow::Error>(home)
@@ -643,7 +661,7 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
             "monitor"=>{let c=conn.clone();tasks.spawn(async move{reply(&m,timeout(Duration::from_secs(9),monitor(&c, m["memory"]==true)).await.unwrap_or_else(|_|Err(anyhow!("监控超时"))))});},
             _=>{
              if files.is_none(){files=files_rx.try_recv().ok();}
-             if let Some(s)=files.clone(){tasks.spawn(async move{reply(&m,files::file_op(&s,&m).await)});}
+             if let Some(s)=files.clone(){tasks.spawn(async move{reply(&m,files::file_op(sid,&s,&m).await)});}
              else{reply(&m,Err(anyhow!("文件服务未就绪")))}
             }
            }

@@ -20,6 +20,27 @@ class _PasswordFieldState extends State<_PasswordField> {
       widget.builder(visible, () => setState(() => visible = !visible));
 }
 
+class _HoverCard extends StatefulWidget {
+  const _HoverCard({required super.key, required this.builder});
+  final Widget Function(bool hovered) builder;
+  @override
+  State<_HoverCard> createState() => _HoverCardState();
+}
+
+class _HoverCardState extends State<_HoverCard> {
+  bool _hovered = false;
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) {
+      if (!_hovered) setState(() => _hovered = true);
+    },
+    onExit: (_) {
+      if (_hovered) setState(() => _hovered = false);
+    },
+    child: widget.builder(_hovered),
+  );
+}
+
 extension _Library on _Desk {
   List get records => p[collections[page]];
   J? find(String key, String id) =>
@@ -76,26 +97,6 @@ extension _Library on _Desk {
       editorAnim.forward();
     }
     refresh();
-  }
-
-  void tapRecord(J x) {
-    if (page == 0) {
-      final id = x['id'] as String?;
-      if (id != null && _lastHostTapId == id) {
-        _hostTapTimer?.cancel();
-        _hostTapTimer = null;
-        _lastHostTapId = null;
-        start(x, false);
-        return;
-      }
-      _lastHostTapId = id;
-      _hostTapTimer?.cancel();
-      _hostTapTimer = Timer(const Duration(milliseconds: 320), () {
-        _lastHostTapId = null;
-        _hostTapTimer = null;
-      });
-    }
-    edit(x);
   }
 
   double get fieldHeight => compact ? 42 : 36;
@@ -1038,58 +1039,82 @@ extension _Library on _Desk {
   }
 
   Widget record(J x) {
-    return Material(
-      key: ValueKey('record-${x['id']}'),
-      color: surface,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(
-          color: draft?['id'] == x['id'] ? green : line,
-          width: draft?['id'] == x['id'] ? 1.5 : 1,
+    final host = page == 0;
+    Widget card(bool hovered) {
+      final showEdit = host && (hovered || compact);
+      return Material(
+        key: host ? null : ValueKey('record-${x['id']}'),
+        color: surface,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(
+            color: draft?['id'] == x['id'] ? green : line,
+            width: draft?['id'] == x['id'] ? 1.5 : 1,
+          ),
+          borderRadius: radius,
         ),
-        borderRadius: radius,
-      ),
-      child: InkWell(
-        borderRadius: radius,
-        onTap: () => tapRecord(x),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            children: [
-              page == 0
-                  ? hostBadge(x)
-                  : Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: activeBg,
-                        borderRadius: radius,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: InkWell(
+                borderRadius: radius,
+                onTap: host ? null : () => edit(x),
+                onDoubleTap: host ? () => start(x, false) : null,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    12,
+                    0,
+                    showEdit ? (compact ? 52 : 46) : 12,
+                    0,
+                  ),
+                  child: Row(
+                    children: [
+                      host
+                          ? hostBadge(x)
+                          : Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: activeBg,
+                                borderRadius: radius,
+                              ),
+                              child: ico(navIcons[page], c: green, size: 19),
+                            ),
+                      gap,
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            txt(x['name'], bold: true),
+                            space(3),
+                            txt(
+                              '${host ? '${x['user']}@' : '${x['type']} · '}${x['ip']}:${x['port']}',
+                              fs: 11.5,
+                              c: muted,
+                            ),
+                          ],
+                        ),
                       ),
-                      child: ico(navIcons[page], c: green, size: 19),
-                    ),
-              gap,
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    txt(x['name'], bold: true),
-                    space(3),
-                    txt(
-                      '${page == 0 ? '${x['user']}@' : '${x['type']} · '}${x['ip']}:${x['port']}',
-                      fs: 11.5,
-                      c: muted,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-              if (page == 0) ...[
-                tool(L.squareTerminal, 'SSH 连接', () => start(x, false)),
-                tool(L.folderOpen, 'SFTP 连接', () => start(x, true)),
-              ],
-            ],
-          ),
+            ),
+            if (showEdit)
+              Positioned(
+                right: 12,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: tool(L.pencil, '编辑主机', () => edit(x), sz: 15),
+                ),
+              ),
+          ],
         ),
-      ),
-    );
+      );
+    }
+
+    if (!host) return card(false);
+    return _HoverCard(key: ValueKey('record-${x['id']}'), builder: card);
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vkssh/main.dart';
@@ -300,7 +301,13 @@ class SyncFixture {
 
   Future<void> renameHost(String name) async {
     await hosts('host-B', 'host-A');
-    await tap(find.text('host-B'));
+    final card = find.text('host-B');
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(tester.getCenter(card));
+    await tester.pumpAndSettle();
+    await tap(find.byTooltip('编辑主机'));
+    await mouse.removePointer();
     await tester.enterText(find.widgetWithText(TextFormField, 'host-B'), name);
     await tap(find.text('保存'));
     await tester.pump(const Duration(milliseconds: 450));

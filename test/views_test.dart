@@ -138,6 +138,43 @@ class _RecordingMessenger extends BinaryMessenger {
   }
 }
 
+Future<void> _doubleTapHost(
+  WidgetTester tester,
+  Finder card, {
+  bool settle = true,
+}) async {
+  await tester.tap(card.first);
+  await tester.pump(const Duration(milliseconds: 60));
+  await tester.tap(card.first);
+  await tester.pump(const Duration(milliseconds: 380));
+  if (settle) await tester.pumpAndSettle();
+}
+
+Future<void> _editHost(
+  WidgetTester tester,
+  Finder card, {
+  bool compact = false,
+  bool settle = true,
+}) async {
+  TestGesture? mouse;
+  if (!compact) {
+    mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(tester.getCenter(card.first));
+    await tester.pump();
+  }
+  final editBtn = find.descendant(
+    of: card.first,
+    matching: find.byTooltip('编辑主机'),
+  );
+  await tester.tap(
+    editBtn.evaluate().isNotEmpty ? editBtn : find.byTooltip('编辑主机').first,
+  );
+  await mouse?.removePointer();
+  await tester.pump();
+  if (settle) await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('vkssh keeps legacy Windows profiles and prefers its own database', () {
@@ -158,7 +195,7 @@ void main() {
     expect(() => parsePalette(old), throwsFormatException);
   });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.21', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.22', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
@@ -251,9 +288,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.21';
+    desk.updates.version = '0.5.22';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.21';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.22';
     desk.refresh();
     await tester.pump();
     final button = find.byKey(const ValueKey('update-notice'));
@@ -261,7 +298,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       of: button,
       matching: find.byIcon(L.circleArrowUp),
     );
-    final label = find.text('更新 v0.5.21');
+    final label = find.text('更新 v0.5.22');
     expect(button, findsOneWidget);
     expect(icon, findsOneWidget);
     expect(label, findsOneWidget);
@@ -445,9 +482,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('SSH 连接').first);
-      await tester.pump(const Duration(milliseconds: 380));
-      await tester.pumpAndSettle();
+      await _doubleTapHost(tester, find.byKey(const ValueKey('record-tmux1')));
       engine.event!({'event': 'ready', 'sid': engine.sid});
       // Enter alt buffer + enable SGR mouse tracking (tmux set -g mouse on).
       engine.output('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
@@ -549,14 +584,33 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       );
       await tester.pumpAndSettle();
 
-      // 5. Clicking a host opens the right-side editor immediately with slide animation
-      // while keeping card width constant throughout the animation.
+      // 5. Host cards hide SSH/SFTP buttons, ignore single-click so double-click
+      // never reflows the grid, reveal the edit button on hover, and slide-open
+      // the editor drawer only when clicking the edit icon.
       final card = find.byKey(const ValueKey('record-wawo1'));
       final initialCardSize = tester.getSize(card);
+      expect(find.byTooltip('SSH 连接'), findsNothing);
+      expect(find.byTooltip('SFTP 连接'), findsNothing);
+      expect(find.byTooltip('编辑主机'), findsNothing);
+
+      // Single click on the host card must NOT open the editor drawer.
       await tester.tap(card);
+      await tester.pump(const Duration(milliseconds: 350));
+      final slot = find.byKey(const ValueKey('editor-drawer-slot'));
+      expect(slot, findsNothing);
+
+      // Hovering reveals the edit icon; clicking it opens the animated drawer.
+      final mouse = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await mouse.addPointer();
+      await mouse.moveTo(tester.getCenter(card));
+      await tester.pump();
+      expect(find.byTooltip('编辑主机'), findsOneWidget);
+      await tester.tap(find.byTooltip('编辑主机'));
+      await mouse.removePointer();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 90));
-      final slot = find.byKey(const ValueKey('editor-drawer-slot'));
       expect(slot, findsOneWidget);
       final midWidth = tester.getSize(slot).width;
       expect(midWidth, greaterThan(0));
@@ -571,10 +625,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await tester.pumpAndSettle();
       expect(slot, findsNothing);
 
-      // 1 & 2. Open one short-named SSH tab with empty processes:
+      // 1 & 2. Double-clicking a host opens the SSH tab directly:
       // close button is right-aligned in the tab, and traffic chart caps at <= 132px.
-      await tester.tap(find.byTooltip('SSH 连接').first);
-      await tester.pumpAndSettle();
+      await _doubleTapHost(tester, card);
       final sid1 = engine.sid;
       engine.event!({'event': 'ready', 'sid': sid1});
       await tester.pumpAndSettle();
@@ -593,8 +646,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       // 3. Open the same host a second time -> labeled WAWO (1) and WAWO (2).
       await tester.tap(find.byKey(const ValueKey('open-hosts')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('SSH 连接').first);
-      await tester.pumpAndSettle();
+      await _doubleTapHost(tester, card);
       expect(find.text('WAWO (1)'), findsOneWidget);
       expect(find.text('WAWO (2)'), findsOneWidget);
       await tester.tap(find.byTooltip('关闭 WAWO (1)'));
@@ -753,7 +805,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
 
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('host-icon-h1-server')), findsOneWidget);
-      await tap(find.byTooltip('SSH 连接'));
+      await _doubleTapHost(tester, find.byKey(const ValueKey('record-h1')));
       engine.event!({'event': 'ready', 'sid': engine.sid});
       engine.event!({
         'event': 'os',
@@ -775,7 +827,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       });
       await tester.pumpAndSettle();
       expect(profile['sync']['dirty'], isFalse);
-      await tap(find.byKey(const ValueKey('record-h1')));
+      await _editHost(tester, find.byKey(const ValueKey('record-h1')));
       engine.event!({
         'event': 'os',
         'sid': engine.sid,
@@ -834,9 +886,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('SSH 连接').first);
-        await tester.pump(const Duration(milliseconds: 380));
-        await tester.pumpAndSettle();
+        await _doubleTapHost(tester, find.byKey(ValueKey('record-t-$mode')));
         engine.event!({'event': 'ready', 'sid': engine.sid});
         engine.output('root@host:~# ');
         await tester.pumpAndSettle();
@@ -903,9 +953,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('SSH 连接').first);
-      await tester.pump(const Duration(milliseconds: 380));
-      await tester.pumpAndSettle();
+      await _doubleTapHost(tester, find.byKey(const ValueKey('record-m1')));
       engine.event!({'event': 'ready', 'sid': engine.sid});
       engine.output('root@host:~# ');
       await tester.pumpAndSettle();
@@ -1032,7 +1080,10 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await tester.pump();
     }
 
-    await tap(find.byTooltip('SSH 连接'));
+    await _doubleTapHost(
+      tester,
+      find.byKey(ValueKey("record-${profile['hosts'][0]['id']}")),
+    );
     engine.event!({
       'event': 'fingerprint',
       'sid': engine.sid,
@@ -1265,7 +1316,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         });
         addTearDown(() => bus.setMockMethodCallHandler(channel, null));
       }
-      await tap(find.text('work'));
+      await _editHost(tester, find.byKey(const ValueKey('record-h1')));
       bool obscured() => tester
           .widgetList<EditableText>(find.byType(EditableText))
           .singleWhere((e) => e.controller.text == 'ssh-fixture')
@@ -1274,7 +1325,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await tap(find.byTooltip('显示密码'));
       expect(obscured(), isFalse);
       await tap(find.byTooltip('关闭详情'));
-      await tap(find.text('work'));
+      await _editHost(tester, find.byKey(const ValueKey('record-h1')));
       expect(obscured(), isTrue);
       await tap(find.byKey(const ValueKey('host-more')));
       expect(find.text('终端目录集成'), findsNothing);
@@ -1298,7 +1349,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       expect(profile['hosts'][0]['sudoPassword'], 'one-time');
       expect(profile['hosts'][0]['integrate'], 'bash');
       profile['hosts'][0]['integrate'] = '';
-      await tap(find.byTooltip('SSH 连接'));
+      await _doubleTapHost(tester, find.byKey(const ValueKey('record-h1')));
       final ssh = engine.sid;
       expect(engine.connectHost!['integrate'], 'bash');
       expect(engine.connectHost!.containsKey('sudoPassword'), isFalse);
@@ -1314,8 +1365,8 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await tester.pumpAndSettle();
       expect(engine.paths.last, '/srv/data');
       expect(engine.writes, isEmpty);
-      await tap(find.byKey(const ValueKey('open-hosts')));
-      await tap(find.byTooltip('SFTP 连接'), settle: false);
+      await tap(find.byKey(const ValueKey('open-sftp')));
+      await tap(find.text('work').last, settle: false);
       final ftp = engine.sid;
       expect(engine.connectHost!.containsKey('sudoPassword'), isFalse);
       engine.event!({'event': 'sudoPrompt', 'sid': ftp});
@@ -1339,7 +1390,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       expect(seed['user'], 0);
       expect(engine.events, ['connect-$ssh', 'connect-$ftp']);
       await tap(find.byKey(const ValueKey('open-hosts')));
-      await tap(find.byKey(const ValueKey('record-h1')));
+      await _editHost(tester, find.byKey(const ValueKey('record-h1')));
       await tap(find.byKey(const ValueKey('host-more')));
       expect(find.byTooltip('显示sudo 密码'), findsOneWidget);
       await tap(choice);
@@ -1401,6 +1452,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       final ftp = find.byKey(const ValueKey('open-sftp'));
       await tap(ftp);
       await tap(ftp);
+      await tap(find.byKey(const ValueKey('sftp-left-pick-local')));
       await tap(find.text('alpha'), settle: false);
       final first = engine.sid;
       void ready() => engine.event!({
@@ -1429,15 +1481,15 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await tester.pumpAndSettle();
       await tap(find.widgetWithText(PopupMenuItem<String>, '上传'));
       await tap(home);
-      await tap(find.byTooltip('SFTP 连接').last);
+      await tap(ftp);
       expect(engine.events, ['connect-$first']);
       expect(find.text('上传中'), findsOneWidget);
       engine.pendingUpload.complete(4);
       await tester.pumpAndSettle();
       await tap(home);
-      await tap(find.byTooltip('SFTP 连接').first);
+      await tap(ftp);
       expect(engine.sid, first);
-      await tap(find.text('切换主机'));
+      await tap(find.byTooltip('断开 SFTP'));
       await tap(find.text('beta'), settle: false);
       final second = engine.sid;
       expect(second, isNot(first));
@@ -1761,7 +1813,11 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         engine.desktop ? findsOneWidget : findsNothing,
       );
       await shot('hosts');
-      await tap(find.text(name));
+      await _editHost(
+        tester,
+        firstCard,
+        compact: size.width < 761 || (size.width <= 1024 && size.height < 520),
+      );
       await shot('edit');
       if (engine.desktop) {
         expect(tester.getSize(firstCard), initialSize);
@@ -1801,6 +1857,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await shot('snip');
       await tap(find.byTooltip('关闭详情'));
       await tap(find.text('SFTP'));
+      await tap(find.byKey(const ValueKey('sftp-left-pick-local')));
       expect(find.text('sudo → root'), findsOneWidget);
       for (
         int retry = 0;
@@ -1866,7 +1923,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         }
         expect(find.text('notes.txt'), findsOneWidget);
       }
-      expect(find.text('本地暂存'), findsOneWidget);
+      expect(find.byTooltip('断开本地'), findsOneWidget);
       if (size.height < 650) await tap(find.byTooltip('展开传输记录'));
       expect(find.text('暂无传输记录'), findsOneWidget);
       await tap(find.byTooltip('收起传输记录'));
@@ -2016,8 +2073,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         await tap(find.byTooltip('关闭预览'));
       }
       if (size.width > 1100) {
-        await tap(find.text('切换主机'));
-        await tap(find.byTooltip('取消切换'));
+        expect(find.text('切换主机'), findsNothing);
         expect(find.byTooltip('关闭 $name'), findsNothing);
         final id = engine.sid;
         await tap(find.byKey(const ValueKey('open-hosts')));
@@ -2033,7 +2089,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         await tap(find.byTooltip('菜单'));
       }
       await tap(find.text('主机'));
-      await tap(find.byTooltip('SSH 连接'));
+      await _doubleTapHost(tester, firstCard);
       engine.event!({'event': 'ready', 'sid': engine.sid});
       engine.event!({
         'event': 'files',

@@ -153,7 +153,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('SSH 连接').first);
+    final hostCard = find.byKey(const ValueKey('record-tm1'));
+    await tester.tap(hostCard);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(hostCard);
     await tester.pump(const Duration(milliseconds: 380));
     await tester.pumpAndSettle();
 

@@ -1,13 +1,52 @@
 #include "flutter_window.h"
 
+#include <algorithm>
 #include <optional>
 #include <commdlg.h>
 #include <shobjidl.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include "file_drag.h"
 #include "utils.h"
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+std::wstring ToWide(const std::string& utf8) {
+  if (utf8.empty()) return std::wstring();
+  int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+  if (needed <= 1) return std::wstring();
+  std::wstring out(static_cast<size_t>(needed - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), needed);
+  return out;
+}
+
+std::string ReadString(const flutter::EncodableMap& map, const char* key) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return std::string();
+  if (auto v = std::get_if<std::string>(&it->second)) return *v;
+  return std::string();
+}
+
+int64_t ReadInt64(const flutter::EncodableMap& map, const char* key) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return 0;
+  if (auto v = std::get_if<int64_t>(&it->second)) return *v;
+  if (auto v = std::get_if<int32_t>(&it->second)) {
+    return static_cast<int64_t>(*v);
+  }
+  return 0;
+}
+
+bool ReadBool(const flutter::EncodableMap& map, const char* key) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return false;
+  if (auto v = std::get_if<bool>(&it->second)) return *v;
+  return false;
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -30,10 +69,10 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  flutter::MethodChannel<flutter::EncodableValue> channel(
+  channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "dev.vkssh/device",
       &flutter::StandardMethodCodec::GetInstance());
-  channel.SetMethodCallHandler([this](const auto& call, auto result) {
+  channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     const auto& method = call.method_name();
     const HWND window = GetHandle();
     if (method == "dragWindow") {
@@ -45,6 +84,71 @@ bool FlutterWindow::OnCreate() {
       ReleaseCapture();
       PostMessage(window, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(cursor.x, cursor.y));
       result->Success();
+      return;
+    }
+    if (method == "startDragOut") {
+      if (!call.arguments()) {
+        result->Success(flutter::EncodableValue("cancelled"));
+        return;
+      }
+      const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+      if (!args) {
+        result->Success(flutter::EncodableValue("cancelled"));
+        return;
+      }
+      const std::string kind = ReadString(*args, "kind");
+      if (kind == "local") {
+        std::vector<std::string> paths;
+        auto it = args->find(flutter::EncodableValue("paths"));
+        if (it != args->end()) {
+          if (const auto* list =
+                  std::get_if<flutter::EncodableList>(&it->second)) {
+            for (const auto& item : *list) {
+              if (const auto* s = std::get_if<std::string>(&item)) {
+                paths.push_back(*s);
+              }
+            }
+          }
+        }
+        result->Success(flutter::EncodableValue(StartLocalFileDrag(
+            drop_hwnd_ ? drop_hwnd_ : window, paths, &self_dragging_)));
+        return;
+      }
+      if (kind == "remote") {
+        const uint64_t sid = static_cast<uint64_t>(ReadInt64(*args, "sid"));
+        const uint64_t drag_id =
+            static_cast<uint64_t>(ReadInt64(*args, "dragId"));
+        std::vector<RemoteDragEntry> entries;
+        auto it = args->find(flutter::EncodableValue("entries"));
+        if (it != args->end()) {
+          if (const auto* list =
+                  std::get_if<flutter::EncodableList>(&it->second)) {
+            for (const auto& item : *list) {
+              const auto* entry_map =
+                  std::get_if<flutter::EncodableMap>(&item);
+              if (!entry_map) continue;
+              RemoteDragEntry e;
+              std::string rel = ReadString(*entry_map, "relPath");
+              e.rel_path_win = ToWide(rel);
+              std::replace(e.rel_path_win.begin(), e.rel_path_win.end(), L'/',
+                           L'\\');
+              e.remote_path_utf8 = ReadString(*entry_map, "remotePath");
+              e.display_name_utf8 = rel;
+              e.is_dir = ReadBool(*entry_map, "folder");
+              e.size = static_cast<uint64_t>(ReadInt64(*entry_map, "size"));
+              e.mtime = ReadInt64(*entry_map, "time");
+              if (!e.rel_path_win.empty() && !e.remote_path_utf8.empty()) {
+                entries.push_back(std::move(e));
+              }
+            }
+          }
+        }
+        result->Success(flutter::EncodableValue(StartRemoteFileDrag(
+            drop_hwnd_ ? drop_hwnd_ : window, sid, drag_id, std::move(entries),
+            &self_dragging_)));
+        return;
+      }
+      result->Success(flutter::EncodableValue("cancelled"));
       return;
     }
     if (method == "toggleMaximize" || method == "minimize") {
@@ -108,7 +212,37 @@ bool FlutterWindow::OnCreate() {
       result->Success();
     }
   });
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  HWND view_hwnd = flutter_controller_->view()->GetNativeWindow();
+  SetChildContent(view_hwnd);
+  drop_hwnd_ = view_hwnd;
+  drop_target_ = CreateFileDropTarget(
+      drop_hwnd_, &self_dragging_,
+      [this](const char* phase, double x, double y,
+             const std::vector<std::string>& paths) {
+        if (!channel_) return;
+        flutter::EncodableMap payload;
+        payload[flutter::EncodableValue("phase")] =
+            flutter::EncodableValue(phase);
+        payload[flutter::EncodableValue("x")] = flutter::EncodableValue(x);
+        payload[flutter::EncodableValue("y")] = flutter::EncodableValue(y);
+        if (!paths.empty()) {
+          flutter::EncodableList list;
+          list.reserve(paths.size());
+          for (const auto& p : paths) {
+            list.emplace_back(p);
+          }
+          payload[flutter::EncodableValue("paths")] =
+              flutter::EncodableValue(std::move(list));
+        }
+        channel_->InvokeMethod(
+            "externalDrag",
+            std::make_unique<flutter::EncodableValue>(std::move(payload)));
+      });
+  if (FAILED(::RegisterDragDrop(drop_hwnd_, drop_target_))) {
+    drop_target_->Release();
+    drop_target_ = nullptr;
+    drop_hwnd_ = nullptr;
+  }
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -123,6 +257,15 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (drop_target_) {
+    if (drop_hwnd_) {
+      ::RevokeDragDrop(drop_hwnd_);
+    }
+    drop_target_->Release();
+    drop_target_ = nullptr;
+    drop_hwnd_ = nullptr;
+  }
+  channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -149,11 +292,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       if (flutter_controller_ && wparam != SIZE_MINIMIZED &&
           maximized_ != (wparam == SIZE_MAXIMIZED)) {
         maximized_ = wparam == SIZE_MAXIMIZED;
-        flutter::MethodChannel<flutter::EncodableValue> channel(
-            flutter_controller_->engine()->messenger(), "dev.vkssh/device",
-            &flutter::StandardMethodCodec::GetInstance());
-        channel.InvokeMethod("maximized",
-            std::make_unique<flutter::EncodableValue>(maximized_));
+        if (channel_) {
+          channel_->InvokeMethod(
+              "maximized",
+              std::make_unique<flutter::EncodableValue>(maximized_));
+        }
       }
       break;
     case WM_FONTCHANGE:

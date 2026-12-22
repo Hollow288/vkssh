@@ -472,6 +472,8 @@ extension _Workspace on _Desk {
       s.ft.jobs.addAll(previous.ft.jobs);
       s.ft.expanded = previous.ft.expanded;
       s.ft.hideHidden.addAll(previous.ft.hideHidden);
+      s.ft.leftPicking = previous.ft.leftPicking;
+      s.ft.leftQuery = previous.ft.leftQuery;
       previous.close(core);
     } else {
       s.ft.expanded = MediaQuery.sizeOf(context).height >= 650;
@@ -484,8 +486,37 @@ extension _Workspace on _Desk {
     return s;
   }
 
+  Session? replaceLeftTransfer(J? host) {
+    final previous = leftTransfer;
+    if (previous != null) {
+      previous.close(core);
+    }
+    if (host == null) {
+      leftTransfer = null;
+      transfer?.ft.leftPicking = false;
+      refresh();
+      return null;
+    }
+    final s = Session(++sessionId, host, true);
+    leftTransfer = s;
+    transfer?.ft.leftPicking = false;
+    refresh();
+    return s;
+  }
+
   void disconnectTransfer(Session s) {
-    if (transfer == s && !s.transferring) replaceTransfer(null);
+    if (transfer == s && !sftpBusy) replaceTransfer(null);
+  }
+
+  void disconnectLeftTransfer() {
+    if (sftpBusy) return;
+    if (leftTransfer != null) {
+      leftTransfer!.close(core);
+      leftTransfer = null;
+    }
+    transfer?.ft.leftPicking = true;
+    transfer?.ft.leftQuery = '';
+    refresh();
   }
 
   void tx(Session s, String op, [J args = const {}]) =>
@@ -514,18 +545,33 @@ extension _Workspace on _Desk {
 
   Future<dynamic> rpc(Session s, String op, [J args = const {}]) =>
       core.request(op, {'sid': s.id, ...args});
-  Future<void> start(J? h, bool ftp) async {
-    final previous = transfer;
-    if (ftp && previous != null) {
+  Future<void> start(J? h, bool ftp, {bool left = false}) async {
+    final previous = left ? leftTransfer : transfer;
+    if (ftp && left) {
+      final pending =
+          previous != null && !previous.ready && previous.status == '正在连接';
+      if (sftpBusy || pending) {
+        if (sftpBusy) toast('传输中，完成后可切换主机');
+        return;
+      }
+      if (h == null) {
+        replaceLeftTransfer(null);
+        return;
+      }
+      if (previous != null &&
+          previous.ready &&
+          !(transfer?.ft.leftPicking ?? false) &&
+          identical(previous.host, h)) {
+        return;
+      }
+    } else if (ftp && previous != null) {
       final pending = !previous.ready && previous.status == '正在连接';
       if (h == null ||
-          previous.transferring ||
+          sftpBusy ||
           pending ||
-          (previous.ready &&
-              !previous.ft.switching &&
-              identical(previous.host, h))) {
+          (previous.ready && identical(previous.host, h))) {
         selectSession(previous);
-        if (h != null && previous.transferring) toast('传输中，完成后可切换主机');
+        if (h != null && sftpBusy) toast('传输中，完成后可切换主机');
         return;
       }
     }
@@ -535,7 +581,11 @@ extension _Workspace on _Desk {
     }
     if (h != null && h['auth'] != 'SSH 密钥' && (h['secret'] ?? '').isEmpty) {
       final v = await ask('${h['user']}@${h['ip']}', 'SSH 密码', secret: true);
-      if (!mounted || v == null || ftp && previous != transfer) return;
+      if (!mounted ||
+          v == null ||
+          (ftp && previous != (left ? leftTransfer : transfer))) {
+        return;
+      }
       h = {...h, 'secret': v};
     }
     J? proxy;
@@ -548,7 +598,9 @@ extension _Workspace on _Desk {
         return;
       }
     }
-    final s = ftp ? replaceTransfer(h) : Session(++sessionId, h!, false);
+    final s = ftp
+        ? (left ? replaceLeftTransfer(h)! : replaceTransfer(h))
+        : Session(++sessionId, h!, false);
     if (!ftp) {
       if (core.staging.isNotEmpty) {
         s.local = core.staging;
@@ -679,6 +731,10 @@ extension _Workspace on _Desk {
   }
 
   void onEvent(J m) async {
+    if (m['event'] == 'dragOut') {
+      onDragOutEvent(m);
+      return;
+    }
     final s = sessions.where((a) => a.id == m['sid']).firstOrNull;
     if (s == null) return;
     switch (m['event']) {
@@ -814,7 +870,7 @@ extension _Workspace on _Desk {
       }
     }
     if (v == s.version) s.loading = false;
-    if (active == s) refresh();
+    if (active == s || (s == leftTransfer && active == transfer)) refresh();
   }
 
   int compare(J a, J b) => a['folder'] == b['folder']
