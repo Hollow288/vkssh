@@ -537,8 +537,21 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-fn bash_command() -> String {
-    let inner = format!("bash --rcfile <(printf '%s\\n' {}) -i", sh_quote(BASH_RC));
+fn colorfgbg_value(dark: bool) -> &'static str {
+    if dark {
+        "15;0"
+    } else {
+        "0;15"
+    }
+}
+
+fn bash_command(dark: bool) -> String {
+    let env_init = format!(
+        "export COLORTERM=\"${{COLORTERM:-truecolor}}\"\nexport COLORFGBG=\"${{COLORFGBG:-{}}}\"\n",
+        colorfgbg_value(dark),
+    );
+    let rc = format!("{env_init}{BASH_RC}");
+    let inner = format!("bash --rcfile <(printf '%s\\n' {}) -i", sh_quote(&rc));
     format!("bash -c {}", sh_quote(&inner))
 }
 pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
@@ -558,11 +571,14 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
     let mut shell = None;
     if terminal {
         let linked = m["host"]["integrate"] == "bash" && supports_directory_link(&conn).await;
+        let dark = m["dark"].as_bool().unwrap_or(true);
         let c = conn.channel_open_session().await?;
+        let _ = c.set_env(false, "COLORTERM", "truecolor").await;
+        let _ = c.set_env(false, "COLORFGBG", colorfgbg_value(dark)).await;
         c.request_pty(false, "xterm-256color", 100, 28, 0, 0, &[])
             .await?;
         if linked {
-            c.exec(true, bash_command()).await?
+            c.exec(true, bash_command(dark)).await?
         } else {
             c.request_shell(true).await?
         }
@@ -695,12 +711,16 @@ mod tests {
     #[test]
     fn builds_bash_login_command() {
         assert!(!BASH_RC.contains('\r'));
-        let cmd = bash_command();
-        assert!(cmd.starts_with("bash -c '"));
-        assert!(cmd.contains("__desk_pwd"));
-        assert!(cmd.contains("/etc/motd"));
-        assert!(cmd.contains("/run/motd.dynamic"));
-        assert!(cmd.contains("lastlog"));
-        assert!(cmd.contains("/etc/profile"));
+        let dark_cmd = bash_command(true);
+        assert!(dark_cmd.starts_with("bash -c '"));
+        assert!(dark_cmd.contains("COLORTERM=\"${COLORTERM:-truecolor}\""));
+        assert!(dark_cmd.contains("COLORFGBG=\"${COLORFGBG:-15;0}\""));
+        assert!(dark_cmd.contains("__desk_pwd"));
+        assert!(dark_cmd.contains("/etc/motd"));
+        assert!(dark_cmd.contains("/run/motd.dynamic"));
+        assert!(dark_cmd.contains("lastlog"));
+        assert!(dark_cmd.contains("/etc/profile"));
+        let light_cmd = bash_command(false);
+        assert!(light_cmd.contains("COLORFGBG=\"${COLORFGBG:-0;15}\""));
     }
 }

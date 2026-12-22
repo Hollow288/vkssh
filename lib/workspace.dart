@@ -282,6 +282,7 @@ class Session {
     term.addListener(italicRepaint.ping);
     scroll.addListener(italicRepaint.ping);
     controller.addListener(italicRepaint.ping);
+    focus.addListener(italicRepaint.ping);
   }
   final int id;
   final J host;
@@ -340,7 +341,10 @@ class Session {
       bottom = true,
       hideDots = true;
   bool sudoRequested = false;
-  bool idle = false, dirty = false, transferring = false;
+  bool idle = false,
+      dirty = false,
+      transferring = false,
+      reportColorScheme = false;
   int mode = 0, link = 2, version = 0, localVersion = 0;
   double? height;
   bool full = false;
@@ -371,6 +375,7 @@ class Session {
     term.removeListener(italicRepaint.ping);
     scroll.removeListener(italicRepaint.ping);
     controller.removeListener(italicRepaint.ping);
+    focus.removeListener(italicRepaint.ping);
     italicRepaint.dispose();
     metrics.dispose();
     italicCache.clear();
@@ -485,6 +490,28 @@ extension _Workspace on _Desk {
 
   void tx(Session s, String op, [J args = const {}]) =>
       core.send(op, {'sid': s.id, ...args});
+  void writeProtocolReply(Session s, String reply) {
+    if (!s.ready || reply.isEmpty) return;
+    tx(s, 'write', {'text': reply});
+  }
+
+  void syncTerminalColorScheme() {
+    if (!loaded) return;
+    final current = terminalIsDark(terminalTheme());
+    if (_lastTerminalDark == null) {
+      _lastTerminalDark = current;
+      return;
+    }
+    if (_lastTerminalDark == current) return;
+    _lastTerminalDark = current;
+    final report = formatColorSchemeReport(current);
+    for (final s in terminals) {
+      if (s.ready && s.reportColorScheme) {
+        writeProtocolReply(s, report);
+      }
+    }
+  }
+
   Future<dynamic> rpc(Session s, String op, [J args = const {}]) =>
       core.request(op, {'sid': s.id, ...args});
   Future<void> start(J? h, bool ftp) async {
@@ -537,8 +564,43 @@ extension _Workspace on _Desk {
         proxy['type'],
       ].join(' · ');
     }
+    final queryScanner = TerminalQueryScanner(
+      onOscColorQuery: (code, terminator) {
+        final theme = terminalTheme();
+        final color = switch (code) {
+          10 => theme.foreground,
+          11 => theme.background,
+          12 => theme.cursor,
+          _ => null,
+        };
+        if (color != null) {
+          writeProtocolReply(
+            s,
+            '\x1b]$code;${formatOscRgb(color)}$terminator',
+          );
+        }
+      },
+      onOscPaletteQuery: (index, terminator) {
+        final color = resolveAnsiPaletteColor(terminalTheme(), index);
+        writeProtocolReply(
+          s,
+          '\x1b]4;$index;${formatOscRgb(color)}$terminator',
+        );
+      },
+      onColorSchemeQuery: () {
+        writeProtocolReply(
+          s,
+          formatColorSchemeReport(terminalIsDark(terminalTheme())),
+        );
+      },
+      onColorSchemeMode: (enabled) {
+        s.reportColorScheme = enabled;
+      },
+    );
     s.decoder = const Utf8Decoder(allowMalformed: true).startChunkedConversion(
-      StringConversionSink.fromStringSink(TermSink(s.term)),
+      StringConversionSink.fromStringSink(
+        TermSink(s.term, scanner: queryScanner),
+      ),
     );
     s.term.onResize = (cols, rows, _, _) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -611,6 +673,7 @@ extension _Workspace on _Desk {
         ..remove('sudoPassword'),
       'known': p['known'],
       'kind': ftp ? 'ftp' : 'ssh',
+      'dark': terminalIsDark(terminalTheme()),
       'proxy': proxy,
     });
   }
@@ -700,6 +763,7 @@ extension _Workspace on _Desk {
         s.timer?.cancel();
         s.ready = false;
         s.files = false;
+        s.reportColorScheme = false;
         s.ctrlMod.reset();
         s.altMod.reset();
     }
@@ -1055,35 +1119,35 @@ extension _Workspace on _Desk {
                                       textStyle: termStyle,
                                       deleteDetection: compact,
                                     ),
-                                    if (termStyle.customItalic)
-                                      Positioned.fill(
-                                        child: IgnorePointer(
-                                          child: ClipRect(
-                                            child: Padding(
-                                              padding: termPadding,
-                                              child: CustomPaint(
-                                                key: const ValueKey(
-                                                  'terminal-italic-overlay',
-                                                ),
-                                                painter:
-                                                    TerminalItalicOverlayPainter(
-                                                      terminal: s.term,
-                                                      terminalKey:
-                                                          s.terminalKey,
-                                                      theme: termTheme,
-                                                      style: termStyle,
-                                                      textScaler:
-                                                          MediaQuery.textScalerOf(
-                                                            context,
-                                                          ),
-                                                      cache: s.italicCache,
-                                                      repaint: s.italicRepaint,
-                                                    ),
+                                    Positioned.fill(
+                                      child: IgnorePointer(
+                                        child: ClipRect(
+                                          child: Padding(
+                                            padding: termPadding,
+                                            child: CustomPaint(
+                                              key: const ValueKey(
+                                                'terminal-italic-overlay',
                                               ),
+                                              painter:
+                                                  TerminalItalicOverlayPainter(
+                                                    terminal: s.term,
+                                                    terminalKey: s.terminalKey,
+                                                    theme: termTheme,
+                                                    style: termStyle,
+                                                    textScaler:
+                                                        MediaQuery.textScalerOf(
+                                                          context,
+                                                        ),
+                                                    cache: s.italicCache,
+                                                    repaint: s.italicRepaint,
+                                                    controller: s.controller,
+                                                    focusNode: s.focus,
+                                                  ),
                                             ),
                                           ),
                                         ),
                                       ),
+                                    ),
                                     Positioned.fill(
                                       child: Listener(
                                         key: const ValueKey('terminal-wheel'),
@@ -1195,11 +1259,278 @@ extension _Workspace on _Desk {
   }
 }
 
+const _ansiColorCube = [0, 95, 135, 175, 215, 255];
+
+String formatOscRgb(Color color) {
+  final argb = color.toARGB32();
+  String channel(int shift) =>
+      ((argb >> shift) & 0xff).toRadixString(16).padLeft(2, '0');
+  final r = channel(16);
+  final g = channel(8);
+  final b = channel(0);
+  return 'rgb:$r$r/$g$g/$b$b';
+}
+
+String formatColorSchemeReport(bool dark) =>
+    dark ? '\x1b[?997;1n' : '\x1b[?997;2n';
+
+double _linearizeSrgb(double c) =>
+    c <= 0.03928 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+
+double terminalRelativeLuminance(Color color) =>
+    0.2126 * _linearizeSrgb(color.r) +
+    0.7152 * _linearizeSrgb(color.g) +
+    0.0722 * _linearizeSrgb(color.b);
+
+double terminalContrastRatio(Color a, Color b) {
+  final la = terminalRelativeLuminance(a);
+  final lb = terminalRelativeLuminance(b);
+  final hi = math.max(la, lb);
+  final lo = math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+bool terminalIsDark(TerminalTheme theme) =>
+    terminalRelativeLuminance(theme.background) < 0.5;
+
+Color resolveContrastingForeground(Color background, TerminalTheme theme) {
+  const lightFallback = Color(0xffe1e5e9);
+  const darkFallback = Color(0xff17191c);
+  final lightContrast = terminalContrastRatio(lightFallback, background);
+  final darkContrast = terminalContrastRatio(darkFallback, background);
+  if (lightContrast >= darkContrast) {
+    return lightContrast < 4.5 &&
+            terminalContrastRatio(Colors.white, background) > lightContrast
+        ? Colors.white
+        : lightFallback;
+  }
+  return darkContrast < 4.5 &&
+          terminalContrastRatio(Colors.black, background) > darkContrast
+      ? Colors.black
+      : darkFallback;
+}
+
+Color resolveAnsiPaletteColor(
+  TerminalTheme theme,
+  int index, {
+  bool brightWhite15 = true,
+}) {
+  switch (index) {
+    case 0:
+      return theme.black;
+    case 1:
+      return theme.red;
+    case 2:
+      return theme.green;
+    case 3:
+      return theme.yellow;
+    case 4:
+      return theme.blue;
+    case 5:
+      return theme.magenta;
+    case 6:
+      return theme.cyan;
+    case 7:
+      return theme.white;
+    case 8:
+      return theme.brightBlack;
+    case 9:
+      return theme.brightRed;
+    case 10:
+      return theme.brightGreen;
+    case 11:
+      return theme.brightYellow;
+    case 12:
+      return theme.brightBlue;
+    case 13:
+      return theme.brightMagenta;
+    case 14:
+      return theme.brightCyan;
+    case 15:
+      return brightWhite15 ? theme.brightWhite : theme.white;
+  }
+  if (index >= 16 && index < 232) {
+    final i = index - 16;
+    return Color.fromARGB(
+      0xFF,
+      _ansiColorCube[i ~/ 36],
+      _ansiColorCube[(i ~/ 6) % 6],
+      _ansiColorCube[i % 6],
+    );
+  }
+  final gray = 8 + 10 * (index.clamp(232, 255) - 232);
+  return Color.fromARGB(0xFF, gray, gray, gray);
+}
+
+enum _QueryScanState {
+  ground,
+  esc,
+  csi,
+  osc,
+  oscEsc,
+  stringSkip,
+  stringSkipEsc,
+}
+
+// Streaming VT escape scanner for color/theme queries that xterm 4.0 ignores
+// (OSC 10/11/12/4 terminator-preserving queries, CSI ? 996 n, and DECSET 2031).
+class TerminalQueryScanner {
+  TerminalQueryScanner({
+    this.onOscColorQuery,
+    this.onOscPaletteQuery,
+    this.onColorSchemeQuery,
+    this.onColorSchemeMode,
+  });
+
+  final void Function(int code, String terminator)? onOscColorQuery;
+  final void Function(int index, String terminator)? onOscPaletteQuery;
+  final VoidCallback? onColorSchemeQuery;
+  final void Function(bool enabled)? onColorSchemeMode;
+
+  static const int _maxCsiLength = 64;
+  static const int _maxOscLength = 256;
+
+  _QueryScanState _state = _QueryScanState.ground;
+  final StringBuffer _buf = StringBuffer();
+  bool _overflow = false;
+
+  void _begin(_QueryScanState next) {
+    _buf.clear();
+    _overflow = false;
+    _state = next;
+  }
+
+  void scan(String chunk) {
+    for (var i = 0; i < chunk.length; i++) {
+      final ch = chunk.codeUnitAt(i);
+      switch (_state) {
+        case _QueryScanState.ground:
+          if (ch == 0x1B) _state = _QueryScanState.esc;
+        case _QueryScanState.esc:
+          if (ch == 0x5B) {
+            _begin(_QueryScanState.csi);
+          } else if (ch == 0x5D) {
+            _begin(_QueryScanState.osc);
+          } else if (ch == 0x50 || ch == 0x58 || ch == 0x5E || ch == 0x5F) {
+            _state = _QueryScanState.stringSkip;
+          } else if (ch != 0x1B) {
+            _state = _QueryScanState.ground;
+          }
+        case _QueryScanState.stringSkip:
+          if (ch == 0x1B) {
+            _state = _QueryScanState.stringSkipEsc;
+          } else if (ch == 0x18 || ch == 0x1A) {
+            _state = _QueryScanState.ground;
+          }
+        case _QueryScanState.stringSkipEsc:
+          if (ch == 0x5C || ch == 0x18 || ch == 0x1A) {
+            _state = _QueryScanState.ground;
+          } else if (ch != 0x1B) {
+            _state = _QueryScanState.stringSkip;
+          }
+        case _QueryScanState.csi:
+          if (ch == 0x1B) {
+            _state = _QueryScanState.esc;
+          } else if (ch == 0x18 || ch == 0x1A) {
+            _state = _QueryScanState.ground;
+          } else if (ch >= 0x40 && ch <= 0x7E) {
+            if (!_overflow) _handleCsi(_buf.toString(), ch);
+            _state = _QueryScanState.ground;
+          } else if (ch >= 0x20 && ch <= 0x3F) {
+            if (_buf.length < _maxCsiLength) {
+              _buf.writeCharCode(ch);
+            } else {
+              _overflow = true;
+            }
+          } else if (ch >= 0x7F) {
+            _state = _QueryScanState.ground;
+          }
+        case _QueryScanState.osc:
+          if (ch == 0x07) {
+            if (!_overflow) _handleOsc(_buf.toString(), '\x07');
+            _state = _QueryScanState.ground;
+          } else if (ch == 0x1B) {
+            _state = _QueryScanState.oscEsc;
+          } else if (ch == 0x18 || ch == 0x1A) {
+            _state = _QueryScanState.ground;
+          } else if (_buf.length < _maxOscLength) {
+            _buf.writeCharCode(ch);
+          } else {
+            _overflow = true;
+          }
+        case _QueryScanState.oscEsc:
+          if (ch == 0x5C) {
+            if (!_overflow) _handleOsc(_buf.toString(), '\x1b\\');
+            _state = _QueryScanState.ground;
+          } else if (ch == 0x5B) {
+            _begin(_QueryScanState.csi);
+          } else if (ch == 0x5D) {
+            _begin(_QueryScanState.osc);
+          } else if (ch != 0x1B) {
+            _state = _QueryScanState.ground;
+          }
+      }
+    }
+  }
+
+  void _handleCsi(String body, int finalByte) {
+    if (!body.startsWith('?')) return;
+    if (finalByte != 0x6E && finalByte != 0x68 && finalByte != 0x6C) return;
+    final rawParams = body.substring(1);
+    if (rawParams.isEmpty) return;
+    final params = <int>[];
+    for (final part in rawParams.split(';')) {
+      if (part.isEmpty) {
+        params.add(0);
+        continue;
+      }
+      final v = int.tryParse(part);
+      if (v == null) return;
+      params.add(v);
+    }
+    if (finalByte == 0x6E && params.length == 1 && params[0] == 996) {
+      onColorSchemeQuery?.call();
+    } else if ((finalByte == 0x68 || finalByte == 0x6C) &&
+        params.contains(2031)) {
+      onColorSchemeMode?.call(finalByte == 0x68);
+    }
+  }
+
+  void _handleOsc(String body, String terminator) {
+    final parts = body.split(';');
+    if (parts.length < 2) return;
+    final ps = int.tryParse(parts[0]);
+    if (ps == null) return;
+    if (ps >= 10 && ps <= 12) {
+      for (var i = 1; i < parts.length; i++) {
+        final code = ps + (i - 1);
+        if (code > 12) break;
+        if (parts[i] == '?') {
+          onOscColorQuery?.call(code, terminator);
+        }
+      }
+    } else if (ps == 4) {
+      for (var i = 1; i + 1 < parts.length; i += 2) {
+        final idx = int.tryParse(parts[i]);
+        if (idx != null && idx >= 0 && idx <= 255 && parts[i + 1] == '?') {
+          onOscPaletteQuery?.call(idx, terminator);
+        }
+      }
+    }
+  }
+}
+
 class TermSink implements StringSink {
-  TermSink(this.t);
+  TermSink(this.t, {this.scanner});
   final Terminal t;
+  final TerminalQueryScanner? scanner;
   @override
-  void write(Object? data) => t.write('$data');
+  void write(Object? data) {
+    final text = '$data';
+    scanner?.scan(text);
+    t.write(text);
+  }
+
   @override
   void writeAll(Iterable<dynamic> objects, [String separator = '']) =>
       write(objects.join(separator));
@@ -1302,6 +1633,26 @@ class DeskTerminalStyle extends TerminalStyle {
     bool underline = false,
   }) => _uprightStyle(color: color, bold: bold, underline: underline);
 
+  TextStyle toOverlayStyle({
+    Color? color,
+    bool bold = false,
+    bool italic = false,
+    bool underline = false,
+  }) => italic && !customItalic
+      ? super
+            .toTextStyle(
+              color: color,
+              bold: bold,
+              italic: true,
+              underline: underline,
+            )
+            .copyWith(
+              fontWeight: bold ? const FontWeight(650) : const FontWeight(450),
+              letterSpacing: 0,
+              fontVariations: [FontVariation.weight(bold ? 650 : 450)],
+            )
+      : _uprightStyle(color: color, bold: bold, underline: underline);
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1327,8 +1678,9 @@ class TerminalItalicCache {
     Color color,
     bool bold,
     bool underline,
-    TextScaler textScaler,
-  ) {
+    TextScaler textScaler, {
+    bool italic = false,
+  }) {
     if (_style != style || _scaler != textScaler) {
       clear();
       _style = style;
@@ -1337,9 +1689,10 @@ class TerminalItalicCache {
     final existing = _cache[key];
     if (existing != null) return existing;
     if (_cache.length >= 2048) clear();
-    final textStyle = style.toItalicOverlayStyle(
+    final textStyle = style.toOverlayStyle(
       color: color,
       bold: bold,
+      italic: italic,
       underline: underline,
     );
     final builder = ParagraphBuilder(textStyle.getParagraphStyle());
@@ -1368,11 +1721,14 @@ class TerminalItalicOverlayPainter extends CustomPainter {
     required this.textScaler,
     required this.cache,
     required super.repaint,
+    this.controller,
+    this.focusNode,
   });
 
   // Matches standard optical italic angle (~10.2°) for both CJK and Latin.
   static const double skewX = -0.18;
-  static const _cube = [0, 95, 135, 175, 215, 255];
+  static const double minDefaultFgContrast = 2.5;
+  static const double minCursorContrast = 2.2;
 
   final Terminal terminal;
   final GlobalKey<TerminalViewState> terminalKey;
@@ -1380,54 +1736,8 @@ class TerminalItalicOverlayPainter extends CustomPainter {
   final DeskTerminalStyle style;
   final TextScaler textScaler;
   final TerminalItalicCache cache;
-
-  Color _paletteColor(int index) {
-    switch (index) {
-      case 0:
-        return theme.black;
-      case 1:
-        return theme.red;
-      case 2:
-        return theme.green;
-      case 3:
-        return theme.yellow;
-      case 4:
-        return theme.blue;
-      case 5:
-        return theme.magenta;
-      case 6:
-        return theme.cyan;
-      case 7:
-        return theme.white;
-      case 8:
-        return theme.brightBlack;
-      case 9:
-        return theme.brightRed;
-      case 10:
-        return theme.brightGreen;
-      case 11:
-        return theme.brightYellow;
-      case 12:
-        return theme.brightBlue;
-      case 13:
-        return theme.brightMagenta;
-      case 14:
-        return theme.brightCyan;
-      case 15:
-        return theme.white;
-    }
-    if (index >= 16 && index < 232) {
-      final i = index - 16;
-      return Color.fromARGB(
-        0xFF,
-        _cube[i ~/ 36],
-        _cube[(i ~/ 6) % 6],
-        _cube[i % 6],
-      );
-    }
-    final gray = 8 + 10 * (index.clamp(232, 255) - 232);
-    return Color.fromARGB(0xFF, gray, gray, gray);
-  }
+  final TerminalController? controller;
+  final FocusNode? focusNode;
 
   Color _resolveColor(int cellColor, Color fallback) {
     final type = cellColor & CellColor.typeMask;
@@ -1437,7 +1747,7 @@ class TerminalItalicOverlayPainter extends CustomPainter {
         return fallback;
       case CellColor.named:
       case CellColor.palette:
-        return _paletteColor(value);
+        return resolveAnsiPaletteColor(theme, value, brightWhite15: false);
       case CellColor.rgb:
       default:
         return Color(value | 0xFF000000);
@@ -1468,6 +1778,10 @@ class TerminalItalicOverlayPainter extends CustomPainter {
     final cellWidth = cellSize.width;
     final cellHeight = cellSize.height;
     final baselineShift = cellHeight * 0.82;
+    final selection = controller?.selection?.normalized;
+    final cursorRow = terminal.buffer.absoluteCursorY;
+    final cursorCol = terminal.buffer.cursorX;
+    var cursorCellRepainted = false;
 
     for (var row = firstLine; row <= lastLine; row++) {
       final line = lines[row];
@@ -1476,28 +1790,51 @@ class TerminalItalicOverlayPainter extends CustomPainter {
       for (var col = 0; col < line.length; col++) {
         line.getCellData(col, cellData);
         final charWidth = cellData.content >> CellContent.widthShift;
+        final widthScale = charWidth == 2 ? 2 : 1;
         final flags = cellData.flags;
-        if ((flags & CellFlags.italic) != 0 &&
-            (flags & CellFlags.invisible) == 0) {
-          final charCode = cellData.content & CellContent.codepointMask;
-          if (charCode != 0) {
-            final inverse = (flags & CellFlags.inverse) != 0;
-            var color = inverse
-                ? _resolveColor(cellData.background, theme.background)
-                : _resolveColor(cellData.foreground, theme.foreground);
+        final invisible = (flags & CellFlags.invisible) != 0;
+        final charCode = cellData.content & CellContent.codepointMask;
+        if (!invisible && charCode != 0) {
+          final italic = (flags & CellFlags.italic) != 0;
+          final underline = (flags & CellFlags.underline) != 0;
+          final inverse = (flags & CellFlags.inverse) != 0;
+          final customItalicCell = style.customItalic && italic;
+          Color? rescuedBg;
+          Color? rescuedFg;
+          if (!inverse &&
+              (charCode > 0x20 || (charCode == 0x20 && underline)) &&
+              (cellData.foreground & CellColor.typeMask) == CellColor.normal &&
+              (cellData.background & CellColor.typeMask) != CellColor.normal) {
+            final bgColor = _resolveColor(
+              cellData.background,
+              theme.background,
+            );
+            if (terminalContrastRatio(theme.foreground, bgColor) <
+                minDefaultFgContrast) {
+              rescuedBg = bgColor;
+              rescuedFg = resolveContrastingForeground(bgColor, theme);
+            }
+          }
+          if (customItalicCell || rescuedFg != null) {
+            var color =
+                rescuedFg ??
+                (inverse
+                    ? _resolveColor(cellData.background, theme.background)
+                    : _resolveColor(cellData.foreground, theme.foreground));
             if ((flags & CellFlags.faint) != 0) {
               color = color.withValues(alpha: color.a * 0.5);
             }
             final bold = (flags & CellFlags.bold) != 0;
-            final underline = (flags & CellFlags.underline) != 0;
             final renderedCode = underline && charCode == 0x20
                 ? 0xA0
                 : charCode;
+            final nativeItalic = italic && !style.customItalic;
             final key = Object.hash(
               renderedCode,
               color.toARGB32(),
               bold,
               underline,
+              nativeItalic,
             );
             final paragraph = cache.layout(
               key,
@@ -1507,17 +1844,77 @@ class TerminalItalicOverlayPainter extends CustomPainter {
               bold,
               underline,
               textScaler,
+              italic: nativeItalic,
             );
             final x = origin.dx + col * cellWidth;
-            canvas.save();
-            canvas.translate(x, pivotY);
-            canvas.skew(skewX, 0);
-            canvas.translate(0, -baselineShift);
-            canvas.drawParagraph(paragraph, Offset.zero);
-            canvas.restore();
+            if (rescuedBg != null && !customItalicCell) {
+              final cellRect = Rect.fromLTWH(
+                x,
+                lineY,
+                cellWidth * widthScale,
+                cellHeight,
+              );
+              canvas.drawRect(cellRect, Paint()..color = rescuedBg);
+              canvas.drawParagraph(paragraph, Offset(x, lineY));
+              if (selection != null &&
+                  selection.contains(CellOffset(col, row))) {
+                canvas.drawRect(
+                  Rect.fromLTWH(x, lineY, cellWidth * widthScale, cellHeight),
+                  Paint()..color = theme.selection,
+                );
+              }
+              if (row == cursorRow &&
+                  cursorCol >= col &&
+                  cursorCol < col + widthScale) {
+                cursorCellRepainted = true;
+              }
+            } else {
+              canvas.save();
+              canvas.translate(x, pivotY);
+              canvas.skew(skewX, 0);
+              canvas.translate(0, -baselineShift);
+              canvas.drawParagraph(paragraph, Offset.zero);
+              canvas.restore();
+            }
           }
         }
         if (charWidth == 2) col++;
+      }
+    }
+
+    if (terminal.cursorVisibleMode &&
+        cursorRow >= firstLine &&
+        cursorRow <= lastLine &&
+        cursorCol >= 0 &&
+        cursorCol < terminal.viewWidth) {
+      final cursorLine = lines[cursorRow];
+      if (cursorCol < cursorLine.length) {
+        cursorLine.getCellData(cursorCol, cellData);
+        if ((cellData.flags & CellFlags.inverse) == 0 &&
+            (cellData.background & CellColor.typeMask) != CellColor.normal) {
+          final cursorBg = _resolveColor(cellData.background, theme.background);
+          final cursorOpaque = theme.cursor.withValues(alpha: 1.0);
+          final lowCursorContrast =
+              terminalContrastRatio(cursorOpaque, cursorBg) < minCursorContrast;
+          if (cursorCellRepainted || lowCursorContrast) {
+            final cursorColor = lowCursorContrast
+                ? resolveContrastingForeground(cursorBg, theme).withValues(
+                    alpha: theme.cursor.a > 0 ? theme.cursor.a : 0.45,
+                  )
+                : theme.cursor;
+            final cursorOrigin = Offset(
+              origin.dx + cursorCol * cellWidth,
+              (cursorRow * cellHeight + origin.dy).truncateToDouble(),
+            );
+            final paint = Paint()
+              ..color = cursorColor
+              ..strokeWidth = 1
+              ..style = (focusNode?.hasFocus ?? true)
+                  ? PaintingStyle.fill
+                  : PaintingStyle.stroke;
+            canvas.drawRect(cursorOrigin & cellSize, paint);
+          }
+        }
       }
     }
   }
@@ -1527,6 +1924,12 @@ class TerminalItalicOverlayPainter extends CustomPainter {
       terminal != oldDelegate.terminal ||
       style != oldDelegate.style ||
       textScaler != oldDelegate.textScaler ||
+      controller != oldDelegate.controller ||
+      focusNode != oldDelegate.focusNode ||
       theme.foreground != oldDelegate.theme.foreground ||
-      theme.background != oldDelegate.theme.background;
+      theme.background != oldDelegate.theme.background ||
+      theme.cursor != oldDelegate.theme.cursor ||
+      theme.selection != oldDelegate.theme.selection ||
+      theme.black != oldDelegate.theme.black ||
+      theme.white != oldDelegate.theme.white;
 }

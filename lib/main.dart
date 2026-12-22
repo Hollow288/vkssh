@@ -302,6 +302,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   final tabScroll = ScrollController();
 
   Session? active, editOrigin;
+  bool? _lastTerminalDark;
   final cloud = SyncState();
   final updates = UpdateState();
   J creds = {}, fileDraft = {};
@@ -352,6 +353,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
       ensureLocalProfile();
       if (widget.seed == null) await core.request('save', {'data': data});
       loaded = true;
+      _lastTerminalDark = terminalIsDark(terminalTheme());
       if (widget.seed == null) beginUpdateChecks();
       unawaited(restoreCloudLogin());
     } catch (e) {
@@ -388,6 +390,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
         toast('写入本地失败 · $e');
       });
     }
+    syncTerminalColorScheme();
     refresh();
   }
 
