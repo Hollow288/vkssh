@@ -1131,76 +1131,105 @@ extension _Workspace on _Desk {
                         Expanded(
                           child: ColoredBox(
                             color: black,
-                            child: Builder(
-                              builder: (context) {
+                            child: LayoutBuilder(
+                              builder: (context, termBox) {
                                 final termTheme = terminalTheme();
-                                final termPadding = compact
-                                    ? const EdgeInsets.fromLTRB(6, 3, 1, 2)
-                                    : const EdgeInsets.fromLTRB(8, 4, 9, 2);
+                                final textScaler = MediaQuery.textScalerOf(
+                                  context,
+                                );
                                 final termStyle = DeskTerminalStyle(
                                   fontSize: size,
                                   fontFamily: font,
                                   height: compact ? 1.15 : 1.28,
                                 );
+                                final basePadding = compact
+                                    ? const EdgeInsets.fromLTRB(6, 3, 1, 2)
+                                    : const EdgeInsets.fromLTRB(8, 4, 9, 2);
+                                final termPadding = balancedTerminalPadding(
+                                  viewportHeight: termBox.maxHeight,
+                                  cellHeight: s.italicCache.cellHeight(
+                                    termStyle,
+                                    textScaler,
+                                  ),
+                                  base: basePadding,
+                                  mediaVertical: MediaQuery.paddingOf(
+                                    context,
+                                  ).vertical,
+                                );
                                 return Stack(
                                   fit: StackFit.expand,
                                   children: [
-                                    TerminalView(
-                                      s.term,
-                                      key: s.terminalKey,
-                                      controller: s.controller,
-                                      focusNode: s.focus,
-                                      scrollController: s.scroll,
-                                      onKeyEvent: s.hardwareInput,
-                                      onSecondaryTapUp: (_, _) =>
-                                          pasteTerminal(s),
-                                      shortcuts: {
-                                        ...defaultTerminalShortcuts,
-                                        const SingleActivator(
-                                          LogicalKeyboardKey.keyV,
-                                          control: true,
-                                          shift: true,
-                                        ): const PasteTextIntent(
-                                          SelectionChangedCause.keyboard,
-                                        ),
-                                      },
-                                      keyboardType: TextInputType.text,
-                                      keyboardAppearance: dark
-                                          ? Brightness.dark
-                                          : Brightness.light,
-                                      autofocus: !compact,
-                                      backgroundOpacity: 0,
-                                      theme: termTheme,
-                                      padding: termPadding,
-                                      textStyle: termStyle,
-                                      deleteDetection: compact,
-                                    ),
                                     Positioned.fill(
-                                      child: IgnorePointer(
-                                        child: ClipRect(
-                                          child: Padding(
-                                            padding: termPadding,
-                                            child: CustomPaint(
-                                              key: const ValueKey(
-                                                'terminal-italic-overlay',
-                                              ),
-                                              painter:
-                                                  TerminalItalicOverlayPainter(
-                                                    terminal: s.term,
-                                                    terminalKey: s.terminalKey,
-                                                    theme: termTheme,
-                                                    style: termStyle,
-                                                    textScaler:
-                                                        MediaQuery.textScalerOf(
-                                                          context,
-                                                        ),
-                                                    cache: s.italicCache,
-                                                    repaint: s.italicRepaint,
-                                                    controller: s.controller,
-                                                    focusNode: s.focus,
-                                                  ),
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () => s.terminalKey.currentState
+                                            ?.requestKeyboard(),
+                                      ),
+                                    ),
+                                    Padding(
+                                      key: const ValueKey('terminal-padding'),
+                                      padding: termPadding,
+                                      child: ClipRect(
+                                        key: const ValueKey('terminal-clip'),
+                                        child: Stack(
+                                          fit: StackFit.expand,
+                                          children: [
+                                            TerminalView(
+                                              s.term,
+                                              key: s.terminalKey,
+                                              controller: s.controller,
+                                              focusNode: s.focus,
+                                              scrollController: s.scroll,
+                                              onKeyEvent: s.hardwareInput,
+                                              onSecondaryTapUp: (_, _) =>
+                                                  pasteTerminal(s),
+                                              shortcuts: {
+                                                ...defaultTerminalShortcuts,
+                                                const SingleActivator(
+                                                  LogicalKeyboardKey.keyV,
+                                                  control: true,
+                                                  shift: true,
+                                                ): const PasteTextIntent(
+                                                  SelectionChangedCause
+                                                      .keyboard,
+                                                ),
+                                              },
+                                              keyboardType: TextInputType.text,
+                                              keyboardAppearance: dark
+                                                  ? Brightness.dark
+                                                  : Brightness.light,
+                                              autofocus: !compact,
+                                              backgroundOpacity: 0,
+                                              theme: termTheme,
+                                              padding: EdgeInsets.zero,
+                                              textStyle: termStyle,
+                                              deleteDetection: compact,
                                             ),
-                                          ),
+                                            Positioned.fill(
+                                              child: IgnorePointer(
+                                                child: CustomPaint(
+                                                  key: const ValueKey(
+                                                    'terminal-italic-overlay',
+                                                  ),
+                                                  painter:
+                                                      TerminalItalicOverlayPainter(
+                                                        terminal: s.term,
+                                                        terminalKey:
+                                                            s.terminalKey,
+                                                        theme: termTheme,
+                                                        style: termStyle,
+                                                        textScaler: textScaler,
+                                                        cache: s.italicCache,
+                                                        repaint:
+                                                            s.italicRepaint,
+                                                        controller:
+                                                            s.controller,
+                                                        focusNode: s.focus,
+                                                      ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),
@@ -1722,10 +1751,58 @@ class DeskTerminalStyle extends TerminalStyle {
   int get hashCode => Object.hash(fontFamily, fontSize, height, customItalic);
 }
 
+// Distribute sub-row leftover height evenly between top and bottom padding
+// while keeping a safety slack so RenderTerminal never loses an integer row.
+EdgeInsets balancedTerminalPadding({
+  required double viewportHeight,
+  required double cellHeight,
+  required EdgeInsets base,
+  double mediaVertical = 0,
+}) {
+  if (cellHeight <= 0) return base;
+  final usable = viewportHeight - base.vertical - mediaVertical;
+  if (usable < cellHeight) return base;
+  final rows = usable ~/ cellHeight;
+  final remainder = usable - rows * cellHeight;
+  final extra = math.max(0.0, remainder - 0.5);
+  if (extra <= 0) return base;
+  final extraTop = ((base.bottom + remainder - base.top) / 2)
+      .floorToDouble()
+      .clamp(0.0, extra);
+  final extraBottom = (extra - extraTop).floorToDouble().clamp(0.0, extra);
+  return EdgeInsets.fromLTRB(
+    base.left,
+    base.top + extraTop,
+    base.right,
+    base.bottom + extraBottom,
+  );
+}
+
 class TerminalItalicCache {
   DeskTerminalStyle? _style;
   TextScaler? _scaler;
+  double? _cellHeight;
   final Map<int, Paragraph> _cache = {};
+
+  double cellHeight(DeskTerminalStyle style, TextScaler textScaler) {
+    if (_style != style || _scaler != textScaler) {
+      clear();
+      _style = style;
+      _scaler = textScaler;
+    }
+    final existing = _cellHeight;
+    if (existing != null) return existing;
+    final textStyle = style.toTextStyle();
+    final builder = ParagraphBuilder(textStyle.getParagraphStyle());
+    builder.pushStyle(textStyle.getTextStyle(textScaler: textScaler));
+    builder.addText('mmmmmmmmmm');
+    final paragraph = builder.build();
+    paragraph.layout(const ParagraphConstraints(width: double.infinity));
+    final height = paragraph.height;
+    paragraph.dispose();
+    _cellHeight = height;
+    return height;
+  }
 
   Paragraph layout(
     int key,
@@ -1765,6 +1842,7 @@ class TerminalItalicCache {
       p.dispose();
     }
     _cache.clear();
+    _cellHeight = null;
   }
 }
 

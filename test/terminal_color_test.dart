@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vkssh/engine.dart';
 import 'package:vkssh/main.dart';
-import 'package:xterm/xterm.dart' show TerminalTheme;
+import 'package:xterm/xterm.dart' show TerminalTheme, TerminalView;
 
 class _ProtocolFixtureEngine extends Engine {
   final sent = <(String, J)>[];
@@ -195,6 +195,19 @@ void main() {
       '\x1b[?997;2n',
     ]);
     expect(find.byKey(const ValueKey('terminal-italic-overlay')), findsOneWidget);
+    expect(find.byKey(const ValueKey('terminal-clip')), findsOneWidget);
+    expect(find.byKey(const ValueKey('terminal-padding')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('terminal-clip')),
+        matching: find.byType(TerminalView),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TerminalView>(find.byType(TerminalView)).padding,
+      EdgeInsets.zero,
+    );
 
     // Switch theme to dark in Settings and verify Mode 2031 notification fires.
     engine.sent.clear();
@@ -226,5 +239,34 @@ void main() {
     expect(darkReply, ['\x1b]11;rgb:0b0b/0c0c/0e0e\x1b\\']);
 
     await tester.pumpWidget(const SizedBox());
+  });
+
+  test('balancedTerminalPadding splits sub-row remainder without losing rows', () {
+    const base = EdgeInsets.fromLTRB(8, 4, 9, 2);
+    // Exact user case: 613px viewport with 18px rows -> 33 rows, 13px remainder.
+    final balanced = balancedTerminalPadding(
+      viewportHeight: 613,
+      cellHeight: 18,
+      base: base,
+    );
+    expect(balanced.left, 8);
+    expect(balanced.right, 9);
+    expect(balanced.top, 9);
+    expect(balanced.bottom, 9);
+    expect((613 - balanced.vertical) ~/ 18, 33);
+
+    // Exhaustive check across fractional heights: never loses a row and keeps top/bottom balanced.
+    for (var h = 100.0; h <= 640.0; h += 0.5) {
+      final baseRows = (h - base.vertical) ~/ 17.92;
+      final pad = balancedTerminalPadding(
+        viewportHeight: h,
+        cellHeight: 17.92,
+        base: base,
+      );
+      final actualRows = (h - pad.vertical) ~/ 17.92;
+      expect(actualRows, baseRows, reason: 'height=$h');
+      final visualBottom = h - pad.top - actualRows * 17.92;
+      expect((pad.top - visualBottom).abs(), lessThanOrEqualTo(2.0), reason: 'height=$h');
+    }
   });
 }

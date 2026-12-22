@@ -595,6 +595,7 @@ extension _TransferPane on _Desk {
                       ),
                     )
                   : ListView.builder(
+                      primary: false,
                       key: ValueKey(('rows', paneSession.id, isLeft, disk, path)),
                       itemCount: visible.length,
                       itemBuilder: (_, i) => cell(visible[i]),

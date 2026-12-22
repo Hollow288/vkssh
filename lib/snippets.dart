@@ -180,9 +180,13 @@ extension _Snippets on _Desk {
                           ),
                         ),
                       )
-                    : ListView.builder(
-                        key: ValueKey('${s?.id}-$current-$history'),
-                        itemCount: rows.length,
+                    : Material(
+                        color: paper,
+                        clipBehavior: Clip.hardEdge,
+                        child: ListView.builder(
+                          primary: false,
+                          key: ValueKey('${s?.id}-$current-$history'),
+                          itemCount: rows.length,
                         itemBuilder: (_, index) {
                           final x = rows[index];
                           if (home) {
@@ -304,6 +308,7 @@ extension _Snippets on _Desk {
                             ),
                           );
                         },
+                        ),
                       ),
               ),
             ],

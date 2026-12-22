@@ -137,7 +137,18 @@ void main() {
       expect(find.text('远程/本地服务器'), findsOneWidget);
       expect(find.text('远程服务器'), findsOneWidget);
       expect(find.text('选择远程/本地服务器  ⇄  选择远程服务器'), findsOneWidget);
+      expect(find.text('新建主机'), findsNothing);
       expect(find.byKey(const ValueKey('sftp-left-pick-local')), findsOneWidget);
+
+      // Server pickers and transfer queue clip InkWell ink inside their own Material.
+      for (final clipKey in const [
+        ValueKey('sftp-servers-clip-left'),
+        ValueKey('sftp-servers-clip-right'),
+        ValueKey('sftp-queue-clip'),
+      ]) {
+        final mat = tester.widget<Material>(find.byKey(clipKey));
+        expect(mat.clipBehavior, Clip.hardEdge);
+      }
 
       // Pick '本地' on Left and Server-B on Right.
       await tester.tap(find.byKey(const ValueKey('sftp-left-pick-local')));

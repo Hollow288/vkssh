@@ -1211,11 +1211,16 @@ extension _Transfer on _Desk {
             }),
         ], pad: 17),
         Expanded(
-          child: ListView(
-            key: ValueKey(
-              'sftp-servers-${left ? 'left' : 'right'}-${target?.id ?? 0}',
-            ),
-            children: [
+          child: Material(
+            key: ValueKey('sftp-servers-clip-${left ? 'left' : 'right'}'),
+            color: paper,
+            clipBehavior: Clip.hardEdge,
+            child: ListView(
+              primary: false,
+              key: ValueKey(
+                'sftp-servers-${left ? 'left' : 'right'}-${target?.id ?? 0}',
+              ),
+              children: [
               if (target != null && target.host.isNotEmpty && !target.ready)
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -1325,20 +1330,8 @@ extension _Transfer on _Desk {
                   padding: const EdgeInsets.fromLTRB(19, 18, 19, 0),
                   child: txt('未找到匹配的主机', c: muted, fs: 12),
                 ),
-              Padding(
-                padding: EdgeInsets.only(left: 16, top: compact ? 6 : 14),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: btn(
-                    L.plus,
-                    '新建主机',
-                    () => editInSession(s, 0),
-                    text: true,
-                    color: green,
-                  ),
-                ),
-              ),
             ],
+            ),
           ),
         ),
       ],
@@ -1386,18 +1379,23 @@ extension _Transfer on _Desk {
           ),
         ),
         if (t.expanded)
-          SizedBox(
-            height: extent,
-            child: t.jobs.isEmpty
-                ? Align(
-                    alignment: Alignment.topCenter,
-                    child: Padding(
-                      padding: EdgeInsets.only(top: compact ? 15 : 25),
-                      child: txt('暂无传输记录', fs: 12.5, c: muted),
-                    ),
-                  )
-                : ListView.builder(
-                    itemCount: t.jobs.length,
+          Material(
+            key: const ValueKey('sftp-queue-clip'),
+            color: paper,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              height: extent,
+              child: t.jobs.isEmpty
+                  ? Align(
+                      alignment: Alignment.topCenter,
+                      child: Padding(
+                        padding: EdgeInsets.only(top: compact ? 15 : 25),
+                        child: txt('暂无传输记录', fs: 12.5, c: muted),
+                      ),
+                    )
+                  : ListView.builder(
+                      primary: false,
+                      itemCount: t.jobs.length,
                     itemBuilder: (_, i) {
                       final job = t.jobs[i];
                       final icon = switch (job.kind) {
@@ -1455,6 +1453,7 @@ extension _Transfer on _Desk {
                       );
                     },
                   ),
+            ),
           ),
       ],
     );
