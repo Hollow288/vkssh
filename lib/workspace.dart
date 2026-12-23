@@ -214,8 +214,11 @@ class DeskInputHandler implements TerminalInputHandler {
 // xterm 4.0 encodes wheelUp/wheelDown as 68/69 (64+4/64+5), which sets the
 // Shift modifier bit and breaks tmux/vim mouse wheel handling. Report standard
 // XTerm button IDs (64/65/66/67) and accurate 1-based rows in all modes.
+// Suppress terminal mouse reporting whenever Shift (or a link click) bypasses it.
 class DeskMouseHandler implements TerminalMouseHandler {
-  const DeskMouseHandler();
+  const DeskMouseHandler({this.shouldBypass});
+
+  final bool Function()? shouldBypass;
 
   static int _buttonCode(TerminalMouseButton button) => switch (button) {
     TerminalMouseButton.left => 0,
@@ -229,6 +232,7 @@ class DeskMouseHandler implements TerminalMouseHandler {
 
   @override
   String? call(TerminalMouseEvent event) {
+    if (shouldBypass?.call() == true) return null;
     final mode = event.state.mouseMode;
     if (mode == MouseMode.none) return null;
     if (mode == MouseMode.clickOnly) {
@@ -277,12 +281,13 @@ class Session {
     term = Terminal(
       maxLines: 5000,
       inputHandler: inputHandler,
-      mouseHandler: const DeskMouseHandler(),
+      mouseHandler: DeskMouseHandler(shouldBypass: () => isMouseBypassed),
     );
-    term.addListener(italicRepaint.ping);
-    scroll.addListener(italicRepaint.ping);
+    term.addListener(_onTerminalMutated);
+    scroll.addListener(_onTerminalMutated);
     controller.addListener(italicRepaint.ping);
     focus.addListener(italicRepaint.ping);
+    hoveredLink.addListener(italicRepaint.ping);
   }
   final int id;
   final J host;
@@ -297,10 +302,116 @@ class Session {
   final scroll = ScrollController();
   final italicCache = TerminalItalicCache();
   final italicRepaint = _ItalicSignal();
+  final linkTracker = TerminalLinkTracker();
+  final hoveredLink = ValueNotifier<TerminalLinkMatch?>(null);
+  final Set<int> shiftBypassPointers = {};
+  final Set<int> linkClickPointers = {};
+  bool get isMouseBypassed =>
+      shiftBypassPointers.isNotEmpty ||
+      linkClickPointers.isNotEmpty ||
+      HardwareKeyboard.instance.isShiftPressed;
+
+  int? primaryPointer;
+  Offset? primaryDownGlobal;
+  CellOffset? primaryDownCell;
+  bool primaryDownShift = false;
+  bool primaryDragged = false;
+  bool primaryHadSelection = false;
+  bool primaryIsDoubleClick = false;
+  CellOffset? shiftExtendFrom;
+  TerminalLinkMatch? primaryDownLink;
+  Duration? lastPrimaryUpStamp;
+  Offset? lastPrimaryUpGlobal;
+
+  int? touchLinkPointer;
+  Offset? touchDownGlobal;
+  Duration? touchDownStamp;
+  TerminalLinkMatch? touchDownLink;
+  bool touchHadSelection = false;
+
+  Offset? lastHoverGlobal;
+  bool _hoverRefreshScheduled = false;
+  bool _closed = false;
+  CellAnchor? _selectionOrigin;
+
+  VoidCallback? onPaste;
+  bool _swallowCopyRepeat = false;
+
   final ctrlMod = ModifierState();
   final altMod = ModifierState();
   bool get ctrl => ctrlMod.active;
   String snippetFolder = '';
+
+  void _onTerminalMutated() {
+    italicRepaint.ping();
+    if (hoveredLink.value != null && !_hoverRefreshScheduled && !_closed) {
+      _hoverRefreshScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _hoverRefreshScheduled = false;
+        if (_closed) return;
+        refreshHover();
+      });
+    }
+  }
+
+  void setSelectionOrigin(CellOffset cell) {
+    _selectionOrigin?.dispose();
+    if (cell.y >= 0 && cell.y < term.buffer.lines.length) {
+      _selectionOrigin = term.buffer.createAnchor(
+        cell.x.clamp(0, math.max(0, term.viewWidth - 1)),
+        cell.y,
+      );
+    } else {
+      _selectionOrigin = null;
+    }
+  }
+
+  CellOffset? get selectionOriginOffset =>
+      _selectionOrigin?.attached == true ? _selectionOrigin!.offset : null;
+
+  void clearSelectionOrigin() {
+    _selectionOrigin?.dispose();
+    _selectionOrigin = null;
+  }
+
+  void refreshHover([Offset? globalPosition]) {
+    if (globalPosition != null) lastHoverGlobal = globalPosition;
+    final pos = lastHoverGlobal;
+    if (_closed ||
+        !ready ||
+        pos == null ||
+        primaryPointer != null ||
+        shiftBypassPointers.isNotEmpty ||
+        HardwareKeyboard.instance.isShiftPressed) {
+      if (hoveredLink.value != null) hoveredLink.value = null;
+      return;
+    }
+    final state = terminalKey.currentState;
+    if (state == null || !state.renderTerminal.hasSize) {
+      if (hoveredLink.value != null) hoveredLink.value = null;
+      return;
+    }
+    final local = state.renderTerminal.globalToLocal(pos);
+    final cell = hitTestTerminalCell(state, term, local);
+    final next = cell == null ? null : linkTracker.hitTest(term, cell);
+    if (hoveredLink.value != next) hoveredLink.value = next;
+  }
+
+  void clearHover() {
+    lastHoverGlobal = null;
+    if (hoveredLink.value != null) hoveredLink.value = null;
+  }
+
+  bool copySelection() {
+    final selection = controller.selection;
+    if (selection == null || selection.begin == selection.end) return false;
+    final text = term.buffer.getText(selection);
+    unawaited(Clipboard.setData(ClipboardData(text: text)));
+    controller.clearSelection();
+    clearSelectionOrigin();
+    return true;
+  }
+
   void insert(String text) {
     term.textInput(text);
     if (scroll.hasClients && scroll.position.extentAfter > 0) {
@@ -311,20 +422,80 @@ class Session {
   double wheelCarry = 0;
 
   // xterm delegates to this callback only outside of IME composition.
-  // Leave navigation, control sequences, shortcuts, IME process keys and dead keys to xterm.
+  // Handle copy/paste shortcuts before xterm so Ctrl+C copies active selections
+  // instead of sending SIGINT, and Shift+Insert pastes reliably.
   KeyEventResult hardwareInput(FocusNode node, KeyEvent event) {
     final keys = HardwareKeyboard.instance;
+    if (!ready || !node.hasPrimaryFocus) {
+      return KeyEventResult.ignored;
+    }
+
+    final logical = event.logicalKey;
+    final isMac = Platform.isMacOS;
+    final ctrl = keys.isControlPressed;
+    final shift = keys.isShiftPressed;
+    final alt = keys.isAltPressed;
+    final meta = keys.isMetaPressed;
+
+    if (event is KeyUpEvent) {
+      if (logical == LogicalKeyboardKey.keyC ||
+          logical == LogicalKeyboardKey.insert) {
+        _swallowCopyRepeat = false;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    final isCopyKey =
+        (!isMac &&
+            ctrl &&
+            !alt &&
+            !meta &&
+            logical == LogicalKeyboardKey.keyC) ||
+        (isMac &&
+            meta &&
+            !ctrl &&
+            !alt &&
+            logical == LogicalKeyboardKey.keyC) ||
+        (!alt &&
+            !meta &&
+            ctrl &&
+            !shift &&
+            logical == LogicalKeyboardKey.insert);
+    if (isCopyKey) {
+      if (event is KeyRepeatEvent && _swallowCopyRepeat) {
+        return KeyEventResult.handled;
+      }
+      if (hasNonEmptyTerminalSelection(controller)) {
+        copySelection();
+        _swallowCopyRepeat = true;
+        return KeyEventResult.handled;
+      }
+      if (shift || isMac || logical == LogicalKeyboardKey.insert) {
+        _swallowCopyRepeat = true;
+        return KeyEventResult.handled;
+      }
+      _swallowCopyRepeat = false;
+      return KeyEventResult.ignored;
+    }
+    _swallowCopyRepeat = false;
+
+    if (!ctrl &&
+        !alt &&
+        !meta &&
+        shift &&
+        logical == LogicalKeyboardKey.insert) {
+      if (event is KeyDownEvent) onPaste?.call();
+      return KeyEventResult.handled;
+    }
+
     final value = event.character;
     if (!Platform.isWindows ||
-        !ready ||
-        !node.hasPrimaryFocus ||
-        event is KeyUpEvent ||
-        event.logicalKey == LogicalKeyboardKey.process ||
+        logical == LogicalKeyboardKey.process ||
         ctrlMod.active ||
         altMod.active ||
-        keys.isControlPressed ||
-        keys.isAltPressed ||
-        keys.isMetaPressed ||
+        ctrl ||
+        alt ||
+        meta ||
         value == null ||
         value.isEmpty ||
         value.contains(RegExp(r'[\x00-\x1f\x7f]'))) {
@@ -368,14 +539,21 @@ class Session {
   List<J> remote = [], disk = [];
   Timer? timer;
   void close(Engine core) {
+    _closed = true;
     timer?.cancel();
     ctrlMod.reset();
     altMod.reset();
+    shiftBypassPointers.clear();
+    linkClickPointers.clear();
+    clearSelectionOrigin();
     if (host.isNotEmpty) core.send('close', {'sid': id});
-    term.removeListener(italicRepaint.ping);
-    scroll.removeListener(italicRepaint.ping);
+    term.removeListener(_onTerminalMutated);
+    scroll.removeListener(_onTerminalMutated);
     controller.removeListener(italicRepaint.ping);
     focus.removeListener(italicRepaint.ping);
+    hoveredLink.removeListener(italicRepaint.ping);
+    hoveredLink.dispose();
+    linkTracker.clear();
     italicRepaint.dispose();
     metrics.dispose();
     italicCache.clear();
@@ -704,13 +882,20 @@ extension _Workspace on _Desk {
       s.dirty = true;
       tx(s, 'write', {'text': text});
     };
+    s.onPaste = () => pasteTerminal(s);
     s.term.onPrivateOSC = (code, args) {
-      if (code == '133') {
+      if (code == '8') {
+        s.linkTracker.handleOsc8(s.term, args);
+      } else if (code == '52') {
+        final decoded = decodeOsc52Payload(args);
+        if (decoded != null) {
+          unawaited(Clipboard.setData(ClipboardData(text: decoded)));
+        }
+      } else if (code == '133') {
         s.idle = args.firstOrNull == 'B';
         s.dirty = !s.idle;
         s.input = '';
-      }
-      if (code == '777' && args.length >= 2 && args[0] == 'desk') {
+      } else if (code == '777' && args.length >= 2 && args[0] == 'desk') {
         try {
           final path = utf8.decode(base64Decode(args[1]));
           if (path.startsWith('/') && !path.contains(RegExp(r'[\x00-\x1f]'))) {
@@ -1034,6 +1219,304 @@ extension _Workspace on _Desk {
     );
   }
 
+  bool terminalModifierChanged(KeyEvent event) {
+    final s = active;
+    if (s != null && !s.ftp && s.ready) {
+      final k = event.logicalKey;
+      if (k == LogicalKeyboardKey.shiftLeft ||
+          k == LogicalKeyboardKey.shiftRight ||
+          k == LogicalKeyboardKey.shift) {
+        s.refreshHover();
+      }
+    }
+    return false;
+  }
+
+  Future<void> openTerminalLink(String rawUrl) async {
+    final url = parseExternalHttpUrl(rawUrl);
+    if (url == null) return;
+    if (await core.openUrl(url)) return;
+    await Clipboard.setData(ClipboardData(text: url));
+    toast('无法打开浏览器，链接已复制到剪贴板');
+  }
+
+  TerminalLinkMatch? hitTestTerminalLinkAt(Session s, Offset globalPosition) {
+    final state = s.terminalKey.currentState;
+    if (state == null || !state.renderTerminal.hasSize) return null;
+    final local = state.renderTerminal.globalToLocal(globalPosition);
+    final cell = hitTestTerminalCell(state, s.term, local);
+    if (cell == null) return null;
+    return s.linkTracker.hitTest(s.term, cell);
+  }
+
+  void handleTerminalPointerDown(Session s, PointerDownEvent event) {
+    if (!s.ready) return;
+    final state = s.terminalKey.currentState;
+    if (state == null || !state.renderTerminal.hasSize) return;
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+    if (shift) {
+      s.shiftBypassPointers.add(event.pointer);
+      if (s.hoveredLink.value != null) s.hoveredLink.value = null;
+    }
+
+    if (event.kind == PointerDeviceKind.touch) {
+      final link = hitTestTerminalLinkAt(s, event.position);
+      if (link != null) {
+        s.touchLinkPointer = event.pointer;
+        s.touchDownGlobal = event.position;
+        s.touchDownStamp = event.timeStamp;
+        s.touchDownLink = link;
+        s.touchHadSelection = hasNonEmptyTerminalSelection(s.controller);
+      } else {
+        s.touchLinkPointer = null;
+        s.touchDownLink = null;
+      }
+      return;
+    }
+
+    if (event.kind != PointerDeviceKind.mouse ||
+        (event.buttons & kPrimaryButton) == 0) {
+      return;
+    }
+
+    final render = state.renderTerminal;
+    final local = render.globalToLocal(event.position);
+    final cell = render.getCellOffset(local);
+    final isDoubleClick =
+        s.lastPrimaryUpStamp != null &&
+        s.lastPrimaryUpGlobal != null &&
+        (event.timeStamp - s.lastPrimaryUpStamp!) <= kDoubleTapTimeout &&
+        (event.position - s.lastPrimaryUpGlobal!).distance <= 12.0;
+
+    final hadSelection = hasNonEmptyTerminalSelection(s.controller);
+    s.primaryPointer = event.pointer;
+    s.primaryDownGlobal = event.position;
+    s.primaryDownCell = cell;
+    s.primaryDownShift = shift;
+    s.primaryDragged = false;
+    s.primaryHadSelection = hadSelection;
+    s.primaryIsDoubleClick = isDoubleClick;
+    s.shiftExtendFrom = shift && !isDoubleClick && hadSelection
+        ? (s.selectionOriginOffset ?? s.controller.selection?.begin)
+        : null;
+
+    final keys = HardwareKeyboard.instance;
+    final modifierClick = Platform.isMacOS
+        ? keys.isMetaPressed
+        : keys.isControlPressed;
+    if (!shift && (!isDoubleClick || modifierClick)) {
+      final hit = hitTestTerminalLinkAt(s, event.position);
+      s.primaryDownLink = hit;
+      if (hit != null) {
+        s.linkClickPointers.add(event.pointer);
+      }
+    } else {
+      s.primaryDownLink = null;
+    }
+    if (s.hoveredLink.value != null) s.hoveredLink.value = null;
+  }
+
+  void handleTerminalPointerMove(Session s, PointerMoveEvent event) {
+    if (s.touchLinkPointer == event.pointer && s.touchDownGlobal != null) {
+      if ((event.position - s.touchDownGlobal!).distance > 10.0) {
+        s.touchLinkPointer = null;
+        s.touchDownLink = null;
+      }
+      return;
+    }
+    if (s.primaryPointer != event.pointer ||
+        s.primaryDownGlobal == null ||
+        s.primaryDownCell == null) {
+      return;
+    }
+    final state = s.terminalKey.currentState;
+    if (state == null || !state.renderTerminal.hasSize) return;
+    final render = state.renderTerminal;
+    final local = render.globalToLocal(event.position);
+    final currentCell = render.getCellOffset(local);
+    if (!s.primaryDragged) {
+      if ((event.position - s.primaryDownGlobal!).distance <= 3.0 &&
+          currentCell == s.primaryDownCell) {
+        return;
+      }
+      s.primaryDragged = true;
+      s.primaryDownLink = null;
+      s.shiftExtendFrom = null;
+      s.setSelectionOrigin(s.primaryDownCell!);
+    }
+    selectTerminalCellRange(s.term, s.controller, s.primaryDownCell!, currentCell);
+  }
+
+  void handleTerminalPointerUp(Session s, PointerUpEvent event) {
+    if (s.touchLinkPointer == event.pointer) {
+      final link = s.touchDownLink;
+      final downStamp = s.touchDownStamp;
+      final hadSel = s.touchHadSelection;
+      s.touchLinkPointer = null;
+      s.touchDownGlobal = null;
+      s.touchDownStamp = null;
+      s.touchDownLink = null;
+      if (link != null &&
+          !hadSel &&
+          downStamp != null &&
+          (event.timeStamp - downStamp) <= const Duration(milliseconds: 400)) {
+        final upLink = hitTestTerminalLinkAt(s, event.position);
+        if (upLink?.url == link.url) {
+          unawaited(openTerminalLink(link.url));
+        }
+      }
+    }
+
+    if (s.primaryPointer == event.pointer) {
+      final downCell = s.primaryDownCell;
+      final dragged = s.primaryDragged;
+      final downShift = s.primaryDownShift;
+      final extendFrom = s.shiftExtendFrom;
+      final downLink = s.primaryDownLink;
+      final hadSelection = s.primaryHadSelection;
+      final isDoubleClick = s.primaryIsDoubleClick;
+
+      s.primaryPointer = null;
+      s.primaryDownGlobal = null;
+      s.primaryDownCell = null;
+      s.primaryDownShift = false;
+      s.primaryDragged = false;
+      s.primaryHadSelection = false;
+      s.primaryIsDoubleClick = false;
+      s.shiftExtendFrom = null;
+      s.primaryDownLink = null;
+
+      final state = s.terminalKey.currentState;
+      if (state != null && state.renderTerminal.hasSize) {
+        final render = state.renderTerminal;
+        final local = render.globalToLocal(event.position);
+        final upCell = render.getCellOffset(local);
+        if (dragged && downCell != null) {
+          selectTerminalCellRange(s.term, s.controller, downCell, upCell);
+          state.requestKeyboard();
+          scheduleMicrotask(() {
+            if (!mounted || !sessions.contains(s) || s.primaryPointer != null) {
+              return;
+            }
+            if (!hasNonEmptyTerminalSelection(s.controller)) {
+              selectTerminalCellRange(s.term, s.controller, downCell, upCell);
+            }
+          });
+        } else if (downShift && extendFrom != null && !isDoubleClick) {
+          // Run after GestureArena.sweep so TerminalView._onTapDown cannot
+          // wipe the newly extended selection on quick Shift+Clicks.
+          scheduleMicrotask(() {
+            if (!mounted || !sessions.contains(s) || s.primaryPointer != null) {
+              return;
+            }
+            s.setSelectionOrigin(extendFrom);
+            selectTerminalCellRange(s.term, s.controller, extendFrom, upCell);
+            s.terminalKey.currentState?.requestKeyboard();
+          });
+        } else if (!downShift && downLink != null) {
+          final keys = HardwareKeyboard.instance;
+          final modifierClick = Platform.isMacOS
+              ? keys.isMetaPressed
+              : keys.isControlPressed;
+          if (modifierClick || (!isDoubleClick && !hadSelection)) {
+            final upLink = hitTestTerminalLinkAt(s, event.position);
+            if (upLink?.url == downLink.url) {
+              unawaited(openTerminalLink(downLink.url));
+            }
+          }
+        }
+      }
+
+      if (!dragged) {
+        s.lastPrimaryUpStamp = event.timeStamp;
+        s.lastPrimaryUpGlobal = event.position;
+      } else {
+        s.lastPrimaryUpStamp = null;
+        s.lastPrimaryUpGlobal = null;
+      }
+    }
+
+    // Clear pointer bypass flags after GestureArena.sweep completes so fast
+    // tap-up callbacks still see the active Shift/link bypass.
+    final pointerId = event.pointer;
+    final hoverPos = event.kind == PointerDeviceKind.mouse
+        ? event.position
+        : null;
+    scheduleMicrotask(() {
+      s.shiftBypassPointers.remove(pointerId);
+      s.linkClickPointers.remove(pointerId);
+      if (hoverPos != null && mounted && sessions.contains(s)) {
+        s.refreshHover(hoverPos);
+      }
+    });
+  }
+
+  void handleTerminalPointerCancel(Session s, PointerCancelEvent event) {
+    if (s.touchLinkPointer == event.pointer) {
+      s.touchLinkPointer = null;
+      s.touchDownGlobal = null;
+      s.touchDownStamp = null;
+      s.touchDownLink = null;
+    }
+    if (s.primaryPointer == event.pointer) {
+      s.primaryPointer = null;
+      s.primaryDownGlobal = null;
+      s.primaryDownCell = null;
+      s.primaryDownShift = false;
+      s.primaryDragged = false;
+      s.primaryHadSelection = false;
+      s.primaryIsDoubleClick = false;
+      s.shiftExtendFrom = null;
+      s.primaryDownLink = null;
+    }
+    s.shiftBypassPointers.remove(event.pointer);
+    s.linkClickPointers.remove(event.pointer);
+  }
+
+  Widget terminalLinkPreview(Session s, TerminalLinkMatch link) {
+    var alignRight = false;
+    final viewRows = s.term.viewHeight;
+    final totalRows = s.term.buffer.lines.length;
+    final bottomStart = math.max(0, totalRows - 2);
+    if (viewRows > 0 && link.segments.isNotEmpty) {
+      final last = link.segments.last;
+      if (last.row >= bottomStart && last.startCol < s.term.viewWidth ~/ 2) {
+        alignRight = true;
+      }
+    }
+    return Align(
+      alignment: alignRight ? Alignment.bottomRight : Alignment.bottomLeft,
+      child: Container(
+        key: const ValueKey('terminal-link-preview'),
+        margin: const EdgeInsets.all(6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        constraints: const BoxConstraints(maxWidth: 520),
+        decoration: BoxDecoration(
+          color: surface.withValues(alpha: 0.96),
+          borderRadius: const BorderRadius.all(Radius.circular(5)),
+          border: Border.all(color: line),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: dark ? .35 : .14),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ico(L.externalLink, size: 12, c: blue),
+            space(6),
+            Flexible(child: txt(link.url, face: font, fs: 11.5, c: ink)),
+            space(8),
+            txt('点击打开', fs: 11, c: muted),
+          ],
+        ),
+      ),
+    );
+  }
+
   void handleTerminalWheel(Session s, PointerScrollEvent event) {
     final dy = event.scrollDelta.dy;
     if (!s.ready || dy == 0) return;
@@ -1174,36 +1657,61 @@ extension _Workspace on _Desk {
                                         child: Stack(
                                           fit: StackFit.expand,
                                           children: [
-                                            TerminalView(
-                                              s.term,
-                                              key: s.terminalKey,
-                                              controller: s.controller,
-                                              focusNode: s.focus,
-                                              scrollController: s.scroll,
-                                              onKeyEvent: s.hardwareInput,
-                                              onSecondaryTapUp: (_, _) =>
-                                                  pasteTerminal(s),
-                                              shortcuts: {
-                                                ...defaultTerminalShortcuts,
-                                                const SingleActivator(
-                                                  LogicalKeyboardKey.keyV,
-                                                  control: true,
-                                                  shift: true,
-                                                ): const PasteTextIntent(
-                                                  SelectionChangedCause
-                                                      .keyboard,
-                                                ),
-                                              },
-                                              keyboardType: TextInputType.text,
-                                              keyboardAppearance: dark
-                                                  ? Brightness.dark
-                                                  : Brightness.light,
-                                              autofocus: !compact,
-                                              backgroundOpacity: 0,
-                                              theme: termTheme,
-                                              padding: EdgeInsets.zero,
-                                              textStyle: termStyle,
-                                              deleteDetection: compact,
+                                            Listener(
+                                              key: const ValueKey(
+                                                'terminal-pointer',
+                                              ),
+                                              behavior:
+                                                  HitTestBehavior.translucent,
+                                              onPointerDown: (e) =>
+                                                  handleTerminalPointerDown(
+                                                    s,
+                                                    e,
+                                                  ),
+                                              onPointerMove: (e) =>
+                                                  handleTerminalPointerMove(
+                                                    s,
+                                                    e,
+                                                  ),
+                                              onPointerUp: (e) =>
+                                                  handleTerminalPointerUp(s, e),
+                                              onPointerCancel: (e) =>
+                                                  handleTerminalPointerCancel(
+                                                    s,
+                                                    e,
+                                                  ),
+                                              child: TerminalView(
+                                                s.term,
+                                                key: s.terminalKey,
+                                                controller: s.controller,
+                                                focusNode: s.focus,
+                                                scrollController: s.scroll,
+                                                onKeyEvent: s.hardwareInput,
+                                                onSecondaryTapUp: (_, _) =>
+                                                    pasteTerminal(s),
+                                                shortcuts: {
+                                                  ...defaultTerminalShortcuts,
+                                                  const SingleActivator(
+                                                    LogicalKeyboardKey.keyV,
+                                                    control: true,
+                                                    shift: true,
+                                                  ): const PasteTextIntent(
+                                                    SelectionChangedCause
+                                                        .keyboard,
+                                                  ),
+                                                },
+                                                keyboardType:
+                                                    TextInputType.text,
+                                                keyboardAppearance: dark
+                                                    ? Brightness.dark
+                                                    : Brightness.light,
+                                                autofocus: !compact,
+                                                backgroundOpacity: 0,
+                                                theme: termTheme,
+                                                padding: EdgeInsets.zero,
+                                                textStyle: termStyle,
+                                                deleteDetection: compact,
+                                              ),
                                             ),
                                             Positioned.fill(
                                               child: IgnorePointer(
@@ -1225,8 +1733,55 @@ extension _Workspace on _Desk {
                                                         controller:
                                                             s.controller,
                                                         focusNode: s.focus,
+                                                        hoveredLink:
+                                                            s.hoveredLink,
                                                       ),
                                                 ),
+                                              ),
+                                            ),
+                                            Positioned.fill(
+                                              child:
+                                                  ValueListenableBuilder<
+                                                    TerminalLinkMatch?
+                                                  >(
+                                                    valueListenable:
+                                                        s.hoveredLink,
+                                                    builder: (_, link, _) =>
+                                                        MouseRegion(
+                                                          key: const ValueKey(
+                                                            'terminal-link-hover',
+                                                          ),
+                                                          opaque: false,
+                                                          cursor: link != null
+                                                              ? SystemMouseCursors
+                                                                    .click
+                                                              : MouseCursor
+                                                                    .defer,
+                                                          onHover: (e) =>
+                                                              s.refreshHover(
+                                                                e.position,
+                                                              ),
+                                                          onExit: (_) =>
+                                                              s.clearHover(),
+                                                        ),
+                                                  ),
+                                            ),
+                                            Positioned.fill(
+                                              child: IgnorePointer(
+                                                child:
+                                                    ValueListenableBuilder<
+                                                      TerminalLinkMatch?
+                                                    >(
+                                                      valueListenable:
+                                                          s.hoveredLink,
+                                                      builder: (_, link, _) =>
+                                                          link == null
+                                                          ? const SizedBox.shrink()
+                                                          : terminalLinkPreview(
+                                                              s,
+                                                              link,
+                                                            ),
+                                                    ),
                                               ),
                                             ),
                                           ],
@@ -1244,15 +1799,26 @@ extension _Workspace on _Desk {
                                               (s.term.mouseMode !=
                                                       MouseMode.none ||
                                                   s.term.isUsingAltBuffer)) {
+                                            final shift = HardwareKeyboard
+                                                .instance
+                                                .isShiftPressed;
+                                            if (shift &&
+                                                !s.term.isUsingAltBuffer) {
+                                              return;
+                                            }
                                             GestureBinding
                                                 .instance
                                                 .pointerSignalResolver
                                                 .register(
                                                   event,
-                                                  (_) => handleTerminalWheel(
-                                                    s,
-                                                    event,
-                                                  ),
+                                                  (_) {
+                                                    if (!shift) {
+                                                      handleTerminalWheel(
+                                                        s,
+                                                        event,
+                                                      );
+                                                    }
+                                                  },
                                                 );
                                           }
                                         },
@@ -1857,6 +2423,7 @@ class TerminalItalicOverlayPainter extends CustomPainter {
     required super.repaint,
     this.controller,
     this.focusNode,
+    this.hoveredLink,
   });
 
   // Matches standard optical italic angle (~10.2°) for both CJK and Latin.
@@ -1872,6 +2439,7 @@ class TerminalItalicOverlayPainter extends CustomPainter {
   final TerminalItalicCache cache;
   final TerminalController? controller;
   final FocusNode? focusNode;
+  final ValueListenable<TerminalLinkMatch?>? hoveredLink;
 
   Color _resolveColor(int cellColor, Color fallback) {
     final type = cellColor & CellColor.typeMask;
@@ -2016,6 +2584,46 @@ class TerminalItalicOverlayPainter extends CustomPainter {
       }
     }
 
+    final hovered = hoveredLink?.value;
+    if (hovered != null) {
+      for (final seg in hovered.segments) {
+        if (seg.row < firstLine || seg.row > lastLine) continue;
+        final line = lines[seg.row];
+        Color accent = theme.blue;
+        for (var col = seg.startCol;
+            col < seg.endCol && col < line.length;
+            col++) {
+          line.getCellData(col, cellData);
+          final code = cellData.content & CellContent.codepointMask;
+          if (code > 0x20) {
+            if ((cellData.foreground & CellColor.typeMask) != CellColor.normal) {
+              accent = _resolveColor(cellData.foreground, theme.blue);
+            }
+            break;
+          }
+        }
+        final lineY = (seg.row * cellHeight + origin.dy).truncateToDouble();
+        final left = origin.dx + seg.startCol * cellWidth;
+        final width = (seg.endCol - seg.startCol) * cellWidth;
+        if (width <= 0) continue;
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(left, lineY, width, cellHeight),
+            const Radius.circular(2),
+          ),
+          Paint()..color = accent.withValues(alpha: 0.14),
+        );
+        final underlineY = lineY + cellHeight - 1.5;
+        canvas.drawLine(
+          Offset(left, underlineY),
+          Offset(left + width, underlineY),
+          Paint()
+            ..color = accent.withValues(alpha: 0.92)
+            ..strokeWidth = 1.25,
+        );
+      }
+    }
+
     if (terminal.cursorVisibleMode &&
         cursorRow >= firstLine &&
         cursorRow <= lastLine &&
@@ -2060,6 +2668,7 @@ class TerminalItalicOverlayPainter extends CustomPainter {
       textScaler != oldDelegate.textScaler ||
       controller != oldDelegate.controller ||
       focusNode != oldDelegate.focusNode ||
+      hoveredLink != oldDelegate.hoveredLink ||
       theme.foreground != oldDelegate.theme.foreground ||
       theme.background != oldDelegate.theme.background ||
       theme.cursor != oldDelegate.theme.cursor ||

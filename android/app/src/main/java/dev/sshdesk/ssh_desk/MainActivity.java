@@ -65,6 +65,23 @@ public class MainActivity extends FlutterActivity {
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"dev.vkssh/device").setMethodCallHandler((call,result)->{
             try{
                 if("storage".equals(call.method)){result.success(storage());return;}
+                if("openUrl".equals(call.method)){
+                    try{
+                        String raw = call.arguments instanceof String ? ((String) call.arguments).trim() : "";
+                        Uri target = Uri.parse(raw);
+                        String scheme = target.getScheme();
+                        if(scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) || target.getHost() == null || target.getHost().isEmpty()){
+                            result.success(false);return;
+                        }
+                        Intent view = new Intent(Intent.ACTION_VIEW, target);
+                        view.addCategory(Intent.CATEGORY_BROWSABLE);
+                        startActivity(view);
+                        result.success(true);
+                    }catch(Exception ignored){
+                        result.success(false);
+                    }
+                    return;
+                }
                 if(pending!=null){result.error("busy","文件操作未完成",null);return;}
                 if("import".equals(call.method)||"readDocument".equals(call.method)){
                     Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);

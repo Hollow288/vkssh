@@ -13,7 +13,14 @@ import 'dart:ui'
 import 'dart:ui' as ui_image show ImageDescriptor, ImmutableBuffer, Image;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/gestures.dart' show PointerScrollEvent, GestureBinding;
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/gestures.dart'
+    show
+        GestureBinding,
+        PointerDeviceKind,
+        PointerScrollEvent,
+        kDoubleTapTimeout,
+        kPrimaryButton;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:xterm/xterm.dart';
 import 'package:path/path.dart' as paths;
@@ -24,6 +31,7 @@ part 'snippets.dart';
 part 'transfer.dart';
 part 'transfer_pane.dart';
 part 'preview.dart';
+part 'terminal_links.dart';
 part 'workspace.dart';
 part 'chrome.dart';
 part 'app_menu.dart';
@@ -338,6 +346,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
       }
     });
     FocusManager.instance.addEarlyKeyEventHandler(menuShortcut);
+    HardwareKeyboard.instance.addHandler(terminalModifierChanged);
     if (core.desktopWindow) {
       exitListener = AppLifecycleListener(
         onExitRequested: () async {
@@ -450,6 +459,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
     if (core.desktopWindow || Platform.isMacOS) {
       platform.setMethodCallHandler(null);
     }
+    HardwareKeyboard.instance.removeHandler(terminalModifierChanged);
     FocusManager.instance.removeEarlyKeyEventHandler(menuShortcut);
     editorCurve.dispose();
     editorAnim.dispose();

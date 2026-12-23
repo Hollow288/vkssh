@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.5.22';
+const appVersion = '0.5.23';
 const releaseRepository = 'Hollow288/vkssh';
 
 class UpdateState {
@@ -156,25 +156,9 @@ extension _Update on _Desk {
   Future<void> openUpdatePage() async {
     final link = updates.url;
     if (link == null) return;
-    try {
-      if (Platform.isWindows) {
-        await Process.start('explorer.exe', [
-          link,
-        ], mode: ProcessStartMode.detached);
-      } else if (Platform.isMacOS) {
-        await Process.start('open', [link], mode: ProcessStartMode.detached);
-      } else if (Platform.isLinux) {
-        await Process.start('xdg-open', [
-          link,
-        ], mode: ProcessStartMode.detached);
-      } else {
-        await Clipboard.setData(ClipboardData(text: link));
-        toast('更新地址已复制到剪贴板');
-      }
-    } catch (_) {
-      await Clipboard.setData(ClipboardData(text: link));
-      toast('更新地址已复制到剪贴板');
-    }
+    if (await core.openUrl(link)) return;
+    await Clipboard.setData(ClipboardData(text: link));
+    toast('更新地址已复制到剪贴板');
   }
 
   Future<void> installUpdate() async {

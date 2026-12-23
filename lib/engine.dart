@@ -92,6 +92,82 @@ final _closeHandle = _kernel32
     .lookupFunction<Int32 Function(IntPtr), int Function(int)>('CloseHandle');
 final _getLastError = _kernel32
     .lookupFunction<Uint32 Function(), int Function()>('GetLastError');
+final _shell32 = DynamicLibrary.open('shell32.dll');
+final _shellExecuteW = _shell32
+    .lookupFunction<
+      IntPtr Function(
+        IntPtr,
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        Int32,
+      ),
+      int Function(
+        int,
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        int,
+      )
+    >('ShellExecuteW');
+
+String? parseExternalHttpUrl(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.length > 4096) return null;
+  if (RegExp(r'[\x00-\x20\x7f]').hasMatch(trimmed)) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || !uri.hasScheme || !uri.hasAuthority) return null;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return null;
+  if (uri.host.isEmpty || uri.host.replaceAll('.', '').isEmpty) return null;
+  return uri.toString();
+}
+
+Future<bool> openExternalUrl(String rawUrl) async {
+  final url = parseExternalHttpUrl(rawUrl);
+  if (url == null) return false;
+  try {
+    if (Platform.isWindows) {
+      const swShowNormal = 1;
+      final opPtr = 'open'.toNativeUtf16(allocator: calloc);
+      final urlPtr = url.toNativeUtf16(allocator: calloc);
+      try {
+        final result = _shellExecuteW(
+          0,
+          opPtr,
+          urlPtr,
+          nullptr,
+          nullptr,
+          swShowNormal,
+        );
+        if (result > 32) return true;
+      } finally {
+        calloc.free(opPtr);
+        calloc.free(urlPtr);
+      }
+      await Process.start('explorer.exe', [
+        url,
+      ], mode: ProcessStartMode.detached);
+      return true;
+    }
+    if (Platform.isMacOS) {
+      await Process.start('open', [url], mode: ProcessStartMode.detached);
+      return true;
+    }
+    if (Platform.isLinux) {
+      await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
+      return true;
+    }
+    if (Platform.isAndroid) {
+      return await platform.invokeMethod<bool>('openUrl', url) == true;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
 
 String quoteWindowsArgument(String value) {
   if (value.isNotEmpty && !RegExp(r'[\s"]').hasMatch(value)) {
@@ -226,6 +302,7 @@ class Engine {
   String home = '', staging = '';
   bool get desktopWindow => Platform.isWindows;
   bool get supportsFolderPicker => Platform.isWindows || Platform.isMacOS;
+  Future<bool> openUrl(String url) => openExternalUrl(url);
   Future<J> open() async {
     lib = Platform.isIOS
         ? DynamicLibrary.process()

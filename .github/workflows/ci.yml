@@ -63,7 +63,7 @@ jobs:
           flutter analyze --no-fatal-infos
           node tests/loopback.cjs core/target/release/deskcore.dll
           $env:DESK_TEST_DLL = "$PWD\core\target\release\deskcore.dll"
-          flutter test test/views_test.dart test/italic_test.dart test/terminal_color_test.dart test/sftp_dual_drag_test.dart test/keyboard_test.dart
+          flutter test test/views_test.dart test/italic_test.dart test/terminal_color_test.dart test/terminal_interaction_test.dart test/sftp_dual_drag_test.dart test/keyboard_test.dart
 
       - name: Build Windows Release bundle
         shell: pwsh
