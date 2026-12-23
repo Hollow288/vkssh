@@ -210,64 +210,124 @@ extension _Settings on _Desk {
           btn(L.upload, '导入主题', importPalette),
           btn(L.download, '导出主题', exportPalette),
         ]),
-        Row(
+        Column(
           children: [
-            for (final k in ['dark', 'light']) ...[
-              if (k == 'light') gap,
-              Expanded(
-                child: InkWell(
-                  onTap: () {
-                    ui['theme'] = k;
-                    save();
-                  },
-                  child: Container(
-                    clipBehavior: Clip.antiAlias,
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: (ui['theme'] ?? 'dark') == k ? green : line,
-                      ),
-                      borderRadius: radius,
-                      color: surface,
-                    ),
-                    child: Column(
-                      children: [
-                        Container(
-                          height: compact ? 60 : 76,
-                          alignment: Alignment.center,
-                          color: k == 'dark'
-                              ? const Color(0xff0b0c0e)
-                              : const Color(0xffe7eef1),
-                          child: txt(
-                            '~ ❯ ls -a',
-                            face: font,
-                            c: k == 'dark'
-                                ? const Color(0xff60d9b2)
-                                : const Color(0xff205cbe),
-                          ),
-                        ),
-                        Container(
-                          color: (ui['theme'] ?? 'dark') == k
-                              ? activeBg
-                              : surface,
-                          padding: const EdgeInsets.all(11),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: txt(
-                                  k == 'dark' ? '曜石黑' : '雾白',
-                                  fs: 12,
-                                  c: (ui['theme'] ?? 'dark') == k ? green : ink,
+            for (var i = 0; i < builtinThemes.length; i += 2) ...[
+              if (i > 0) space(10),
+              Row(
+                children: [
+                  for (var j = 0; j < 2; j++) ...[
+                    if (j > 0) space(10),
+                    Expanded(
+                      child: i + j < builtinThemes.length
+                          ? () {
+                              final t = builtinThemes[i + j];
+                              final selected = themeId == t.id;
+                              return InkWell(
+                                borderRadius: radius,
+                                onTap: () {
+                                  ui['theme'] = t.id;
+                                  save();
+                                },
+                                child: Container(
+                                  clipBehavior: Clip.antiAlias,
+                                  decoration: BoxDecoration(
+                                    border: Border.all(
+                                      color: selected ? green : line,
+                                    ),
+                                    borderRadius: radius,
+                                    color: surface,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Container(
+                                        height: 12,
+                                        color: t.bar,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                        ),
+                                        child: Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.end,
+                                          children: [
+                                            for (final dot in [
+                                              t.accent,
+                                              t.secondary,
+                                              t.warn,
+                                            ])
+                                              Container(
+                                                width: 5,
+                                                height: 5,
+                                                margin: const EdgeInsets.only(
+                                                  left: 4,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: dot,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                      Container(
+                                        height: compact ? 42 : 48,
+                                        alignment: Alignment.center,
+                                        color: t.terminal,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        child: Text.rich(
+                                          TextSpan(
+                                            style: style(
+                                              face: font,
+                                              fs: compact ? 11.5 : 12.5,
+                                              c: t.fg,
+                                            ),
+                                            children: [
+                                              TextSpan(
+                                                text: '~ ❯ ',
+                                                style: TextStyle(
+                                                  color: t.prompt,
+                                                ),
+                                              ),
+                                              const TextSpan(text: 'ls -a'),
+                                            ],
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      Container(
+                                        color: selected ? activeBg : surface,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 9,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: txt(
+                                                t.name,
+                                                fs: 12,
+                                                c: selected ? green : ink,
+                                              ),
+                                            ),
+                                            if (selected)
+                                              ico(L.check, c: green, size: 15),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              if ((ui['theme'] ?? 'dark') == k)
-                                ico(L.check, c: green),
-                            ],
-                          ),
-                        ),
-                      ],
+                              );
+                            }()
+                          : const SizedBox.shrink(),
                     ),
-                  ),
-                ),
+                  ],
+                ],
               ),
             ],
           ],

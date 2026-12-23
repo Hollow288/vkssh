@@ -194,8 +194,103 @@ void main() {
     old['ui']['green'] = 'url(file)';
     expect(() => parsePalette(old), throwsFormatException);
   });
+  test('built-in themes follow schema and maintain legible contrast', () {
+    Color parseHex(String hex) =>
+        Color(0xff000000 | int.parse(hex.substring(1), radix: 16));
+    double contrast(Color a, Color b) {
+      final la = a.computeLuminance();
+      final lb = b.computeLuminance();
+      final hi = la > lb ? la : lb;
+      final lo = la > lb ? lb : la;
+      return (hi + 0.05) / (lo + 0.05);
+    }
+
+    final ids = <String>{};
+    final names = <String>{};
+    expect(builtinThemes.length, 8);
+    for (final theme in builtinThemes) {
+      expect(ids.add(theme.id), isTrue, reason: theme.id);
+      expect(names.add(theme.name), isTrue, reason: theme.name);
+      if (theme.palette.isEmpty) continue;
+      final parsed = parsePalette(theme.palette);
+      expect(parsed['name'], theme.name);
+      expect(parsed['base'], theme.base);
+      final uiMap = parsed['ui'] as Map<String, dynamic>;
+      final ansiMap = parsed['ansi'] as Map<String, dynamic>;
+      expect(
+        contrast(parseHex(uiMap['ink']), parseHex(uiMap['paper'])),
+        greaterThanOrEqualTo(7.0),
+        reason: '${theme.id} ink/paper contrast',
+      );
+      expect(
+        contrast(parseHex(uiMap['muted']), parseHex(uiMap['surface'])),
+        greaterThanOrEqualTo(4.5),
+        reason: '${theme.id} muted/surface contrast',
+      );
+      expect(
+        contrast(parseHex(uiMap['onaccent']), parseHex(uiMap['green'])),
+        greaterThanOrEqualTo(4.5),
+        reason: '${theme.id} onaccent/green contrast',
+      );
+      expect(
+        contrast(parseHex(ansiMap['foreground']), parseHex(uiMap['terminal'])),
+        greaterThanOrEqualTo(7.0),
+        reason: '${theme.id} terminal foreground/background contrast',
+      );
+    }
+  });
+  testWidgets('built-in themes switch live in appearance settings', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      DeskApp(
+        engine: Fixture(),
+        seed: {
+          'people': [blank('本地')],
+          'ui': <String, dynamic>{},
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final desk = tester.state(find.byType(Desk)) as dynamic;
+    desk.go(3);
+    await tester.pumpAndSettle();
+
+    for (final theme in builtinThemes) {
+      expect(find.text(theme.name), findsOneWidget);
+    }
+    await tester.tap(find.text('东京夜'));
+    await tester.pumpAndSettle();
+    expect(desk.themeId, 'tokyo');
+    expect(desk.dark, isTrue);
+    expect(desk.black, const Color(0xff131520));
+
+    await tester.tap(find.text('宣纸暖白'));
+    await tester.pumpAndSettle();
+    expect(desk.themeId, 'latte');
+    expect(desk.dark, isFalse);
+    expect(desk.black, const Color(0xfff4efe3));
+
+    await tester.tap(find.text('晴岚靛白'));
+    await tester.pumpAndSettle();
+    expect(desk.themeId, 'indigo');
+    expect(desk.dark, isFalse);
+    expect(desk.black, const Color(0xffedf0f8));
+
+    await tester.tap(find.text('琥珀暖炭'));
+    await tester.pumpAndSettle();
+    expect(desk.themeId, 'amber');
+    expect(desk.dark, isTrue);
+    expect(desk.black, const Color(0xff171412));
+
+    await tester.pumpWidget(const SizedBox());
+  });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.28', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.29', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
@@ -288,9 +383,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.28';
+    desk.updates.version = '0.5.29';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.28';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.29';
     desk.refresh();
     await tester.pump();
     final button = find.byKey(const ValueKey('update-notice'));
@@ -298,7 +393,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       of: button,
       matching: find.byIcon(L.circleArrowUp),
     );
-    final label = find.text('更新 v0.5.28');
+    final label = find.text('更新 v0.5.29');
     expect(button, findsOneWidget);
     expect(icon, findsOneWidget);
     expect(label, findsOneWidget);

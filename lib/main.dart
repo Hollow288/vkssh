@@ -249,8 +249,16 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
       ? people[data['localUser']]
       : selectedProfile;
   J get ui => data['ui'];
-  J get palette => ui['theme'] == 'custom' ? ui['custom'] : const {};
-  bool get dark => (palette['base'] ?? ui['theme']) != 'light';
+  String get themeId {
+    final id = ui['theme'] as String? ?? 'dark';
+    if (id == 'custom' && ui['custom'] is J) return 'custom';
+    return builtinThemeById(id)?.id ?? 'dark';
+  }
+
+  J get palette => themeId == 'custom'
+      ? ui['custom'] as J
+      : builtinThemeById(themeId)?.palette ?? const {};
+  bool get dark => (palette['base'] ?? builtinThemeById(themeId)?.base) != 'light';
   Color get bg =>
       tone('paper', dark ? const Color(0xff111315) : const Color(0xfff5f8f9));
   Color get surface =>
