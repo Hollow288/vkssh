@@ -172,19 +172,13 @@ extension _Dock on _Desk {
             },
             width: slim ? 31 : 30,
           ),
-          space(3),
-          tool(
-            s.bottom ? L.chevronDown : L.chevronUp,
-            s.bottom ? '收起面板' : '展开面板',
-            () => foldDock(s),
-            width: slim ? 31 : 30,
-          ),
         ],
       ),
     );
   }
 
   Widget dock(Session s, double width) => ColoredBox(
+    key: const ValueKey('dock-panel'),
     color: paper,
     child: Column(
       children: [

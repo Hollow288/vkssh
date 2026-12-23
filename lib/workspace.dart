@@ -1590,7 +1590,7 @@ extension _Workspace on _Desk {
               // Keep the address field mounted while the phone keyboard is up.
               final focusPath =
                   short && s.remoteBar.currentState?.editing == true;
-              final showDock = !short || focusPath;
+              final showDock = (!short && s.bottom) || focusPath;
               final full = (s.full || focusPath) && showDock;
               final available = h - (compact ? 40 : 0) - (showSummary ? 33 : 0);
               final maxHeight = math.max(145.0, available - 100);
@@ -1598,8 +1598,6 @@ extension _Workspace on _Desk {
                   ? 0.0
                   : full
                   ? h
-                  : !s.bottom
-                  ? 39.0
                   : (s.height ?? math.max(190.0, h * (compact ? .414 : .407)))
                         .clamp(145.0, maxHeight)
                         .roundToDouble();
@@ -1882,6 +1880,7 @@ extension _Workspace on _Desk {
                       bottom: panelHeight - 4,
                       height: 9,
                       child: GestureDetector(
+                        key: const ValueKey('dock-resize-handle'),
                         behavior: HitTestBehavior.opaque,
                         onDoubleTap: () {
                           s.height = null;

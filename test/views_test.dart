@@ -195,7 +195,7 @@ void main() {
     expect(() => parsePalette(old), throwsFormatException);
   });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.26', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.27', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
@@ -288,9 +288,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.26';
+    desk.updates.version = '0.5.27';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.26';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.27';
     desk.refresh();
     await tester.pump();
     final button = find.byKey(const ValueKey('update-notice'));
@@ -298,7 +298,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       of: button,
       matching: find.byIcon(L.circleArrowUp),
     );
-    final label = find.text('更新 v0.5.26');
+    final label = find.text('更新 v0.5.27');
     expect(button, findsOneWidget);
     expect(icon, findsOneWidget);
     expect(label, findsOneWidget);
@@ -2196,11 +2196,47 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         expect(find.text('未找到匹配的文件'), findsOneWidget);
         await tap(find.byTooltip('关闭搜索'));
         await tap(find.byTooltip('按大小排序'));
+        expect(find.byTooltip('收起面板'), findsNothing);
+        expect(find.byTooltip('展开面板'), findsNothing);
+        final dockPanel = find.byKey(const ValueKey('dock-panel'));
+        final resizeHandle = find.byKey(const ValueKey('dock-resize-handle'));
+        final termPadding = find.byKey(const ValueKey('terminal-padding'));
+        expect(dockPanel, findsOneWidget);
+        expect(resizeHandle, findsOneWidget);
+        final defaultDockHeight = tester.getSize(dockPanel).height;
+        final expandedTermHeight = tester.getSize(termPadding).height;
+        await tester.drag(resizeHandle, const Offset(0, -60));
+        await tester.pumpAndSettle();
+        final resizedDockHeight = tester.getSize(dockPanel).height;
+        expect(resizedDockHeight, greaterThan(defaultDockHeight + 20));
+        await tap(find.byTooltip('收起下方面板'));
+        expect(dockPanel, findsNothing);
+        expect(resizeHandle, findsNothing);
+        expect(find.byTooltip('最大化面板'), findsNothing);
+        expect(find.text('快捷指令'), findsNothing);
+        expect(find.text('历史记录'), findsNothing);
+        expect(
+          tester.getSize(termPadding).height,
+          greaterThan(expandedTermHeight + defaultDockHeight - 10),
+        );
+        await tap(find.byTooltip('展开下方面板'));
+        expect(dockPanel, findsOneWidget);
+        expect(resizeHandle, findsOneWidget);
+        expect(tester.getSize(dockPanel).height, resizedDockHeight);
+        await tester.tap(resizeHandle);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(resizeHandle);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(dockPanel).height, defaultDockHeight);
         await tap(find.byTooltip('最大化面板'));
+        expect(resizeHandle, findsNothing);
         await tap(find.byTooltip('还原面板'));
+        expect(resizeHandle, findsOneWidget);
         await tap(find.byTooltip('专注模式'));
         expect(find.text('平均负载'), findsNothing);
+        expect(dockPanel, findsNothing);
         await tap(find.byTooltip('退出专注模式'));
+        expect(dockPanel, findsOneWidget);
         await tester.tap(find.byTooltip('按内存排序'));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('traffic-toggle-0')));
@@ -2211,6 +2247,14 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         expect(find.byTooltip('点击隐藏上传曲线'), findsOneWidget);
       }
       if (size.width <= 390) {
+        final dockPanel = find.byKey(const ValueKey('dock-panel'));
+        expect(dockPanel, findsOneWidget);
+        expect(find.byTooltip('收起面板'), findsNothing);
+        expect(find.byTooltip('展开面板'), findsNothing);
+        await tap(find.byTooltip('文件面板'));
+        expect(dockPanel, findsNothing);
+        await tap(find.byTooltip('文件面板'));
+        expect(dockPanel, findsOneWidget);
         tester.view.viewInsets = const FakeViewPadding(bottom: 265);
         await tester.pump();
         await shot('keyboard');
