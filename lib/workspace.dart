@@ -278,7 +278,7 @@ class _ItalicSignal extends ChangeNotifier {
 class Session {
   Session(this.id, this.host, this.ftp) {
     inputHandler = DeskInputHandler(this);
-    term = Terminal(
+    term = DeskTerminal(
       maxLines: 5000,
       inputHandler: inputHandler,
       mouseHandler: DeskMouseHandler(shouldBypass: () => isMouseBypassed),

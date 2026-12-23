@@ -1,5 +1,125 @@
 part of 'main.dart';
 
+// xterm 4.0's Buffer.scrollUp, Buffer.scrollDown, and Buffer.deleteLines shift
+// lines via `lines[i] = lines[i ± k]` without `lines.swap`, which detaches the
+// moved BufferLines on the next iteration and causes CellAnchor.attached to be
+// false on every scrolled row (breaking selection and OSC 8 links in tmux/alt
+// buffer). CircularBuffer.trimStart also leaves stale line indices.
+void repairTerminalBufferAnchors(Terminal term, {bool full = false}) {
+  final lines = term.buffer.lines;
+  final len = lines.length;
+  if (len == 0) return;
+  final start = (full || term.isUsingAltBuffer)
+      ? 0
+      : math.max(0, len - term.viewHeight);
+  for (var i = start; i < len; i++) {
+    final line = lines[i];
+    if (!line.attached || line.index != i) {
+      lines[i] = line;
+    }
+  }
+  if (start > 0) {
+    final first = lines[0];
+    if (!first.attached || first.index != 0) {
+      for (var i = 0; i < start; i++) {
+        final line = lines[i];
+        if (!line.attached || line.index != i) {
+          lines[i] = line;
+        }
+      }
+    }
+  }
+}
+
+class DeskTerminal extends Terminal {
+  DeskTerminal({
+    super.maxLines,
+    super.onBell,
+    super.onTitleChange,
+    super.onIconChange,
+    super.onOutput,
+    super.onResize,
+    super.platform,
+    super.inputHandler,
+    super.mouseHandler,
+    super.onPrivateOSC,
+    super.reflowEnabled,
+    super.wordSeparators,
+  });
+
+  @override
+  void writeChar(int char) {
+    final mayWrap = buffer.cursorX >= viewWidth - 1;
+    super.writeChar(char);
+    if (mayWrap) repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void repeatPreviousCharacter(int count) {
+    super.repeatPreviousCharacter(count);
+    repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void lineFeed() {
+    super.lineFeed();
+    repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void index() {
+    super.index();
+    repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void nextLine() {
+    super.nextLine();
+    repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void reverseIndex() {
+    super.reverseIndex();
+    repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void scrollUp(int amount) {
+    super.scrollUp(amount);
+    repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void scrollDown(int amount) {
+    super.scrollDown(amount);
+    repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void deleteLines(int amount) {
+    super.deleteLines(amount);
+    repairTerminalBufferAnchors(this);
+  }
+
+  @override
+  void eraseScrollbackOnly() {
+    super.eraseScrollbackOnly();
+    repairTerminalBufferAnchors(this, full: true);
+  }
+
+  @override
+  void resize(
+    int newWidth,
+    int newHeight, [
+    int? pixelWidth,
+    int? pixelHeight,
+  ]) {
+    super.resize(newWidth, newHeight, pixelWidth, pixelHeight);
+    repairTerminalBufferAnchors(this, full: true);
+  }
+}
+
 class TerminalLinkSegment {
   const TerminalLinkSegment({
     required this.row,
@@ -208,6 +328,7 @@ class TerminalLinkTracker {
   }
 
   void handleOsc8(Terminal term, List<String> args) {
+    repairTerminalBufferAnchors(term);
     _closeActive(term);
     final rawParams = args.isNotEmpty ? args[0] : '';
     final rawUri = args.length >= 2 ? args.sublist(1).join(';').trim() : '';
@@ -574,6 +695,7 @@ void selectTerminalCellRange(
   CellOffset fromCell,
   CellOffset toCell,
 ) {
+  repairTerminalBufferAnchors(term);
   final lines = term.buffer.lines;
   if (lines.length == 0 || term.viewWidth <= 0) return;
   final fromRow = fromCell.y.clamp(0, lines.length - 1);

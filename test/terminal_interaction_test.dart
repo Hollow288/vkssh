@@ -659,4 +659,250 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 400));
   });
+
+  test('DeskTerminal keeps BufferLine anchors attached after scrollUp, scrollDown, deleteLines, wrap, and CSI 3 J', () {
+    // Verify the underlying xterm 4.0 bug exists on plain Terminal for documentation.
+    final raw = Terminal(maxLines: 100)..resize(40, 6);
+    raw.write('\x1b[?1049h');
+    for (var i = 0; i < 12; i++) {
+      raw.write('line-$i\r\n');
+    }
+    expect(raw.buffer.lines[0].attached, isFalse);
+
+    // DeskTerminal keeps all rows attached and indexed after every scroll op.
+    final tracker = TerminalLinkTracker();
+    final term = DeskTerminal(maxLines: 100)..resize(40, 6);
+    term.onPrivateOSC = (code, args) {
+      if (code == '8') tracker.handleOsc8(term, args);
+    };
+    final controller = TerminalController();
+    addTearDown(controller.dispose);
+
+    void assertAllAttached() {
+      final lines = term.buffer.lines;
+      for (var i = 0; i < lines.length; i++) {
+        expect(lines[i].attached, isTrue, reason: 'row $i detached');
+        expect(lines[i].index, i, reason: 'row $i index mismatch');
+      }
+    }
+
+    term.write('\x1b[?1049h');
+    for (var i = 0; i < 12; i++) {
+      if (i == 9) {
+        term.write(
+          '\x1b]8;;https://docs.devin.ai/desktop/models#self-serve\x1b\\Devin 模型单价\x1b]8;;\x1b\\\r\n',
+        );
+      } else {
+        term.write('line-$i\r\n');
+      }
+    }
+    assertAllAttached();
+
+    // Select on a scrolled row -> selection must stay valid and readable.
+    selectTerminalCellRange(
+      term,
+      controller,
+      const CellOffset(0, 1),
+      const CellOffset(5, 1),
+    );
+    expect(controller.selection, isNotNull);
+    expect(term.buffer.getText(controller.selection), 'line-8');
+
+    // OSC 8 link scrolled up from row 5 to row 2 must still hit-test cleanly.
+    final scrolledLink = tracker.hitTest(term, const CellOffset(2, 2));
+    expect(scrolledLink?.isOsc8, isTrue);
+    expect(
+      scrolledLink?.url,
+      'https://docs.devin.ai/desktop/models#self-serve',
+    );
+
+    // Further scrollUp (CSI S), scrollDown (CSI T), deleteLines (CSI M), DECSTBM, and auto-wrap.
+    term.write('\x1b[2S');
+    assertAllAttached();
+    term.write('\x1b[1T');
+    assertAllAttached();
+    term.write('\x1b[2;5r\x1b[2;1H\x1b[1M\x1b[r');
+    assertAllAttached();
+    term.write('\x1b[6;1H${'x' * 45}');
+    assertAllAttached();
+
+    // Main buffer CSI 3 J (trimStart) must also keep line indices accurate.
+    term.write('\x1b[?1049l');
+    for (var i = 0; i < 20; i++) {
+      term.write('main-$i\r\n');
+    }
+    term.write('\x1b[3J');
+    assertAllAttached();
+    selectTerminalCellRange(
+      term,
+      controller,
+      const CellOffset(0, 0),
+      const CellOffset(5, 0),
+    );
+    expect(controller.selection, isNotNull);
+    expect(term.buffer.getText(controller.selection), isNotEmpty);
+
+    tracker.clear();
+  });
+
+  testWidgets('Live scrolled tmux pane supports Shift+Left-Drag, plain Left-Drag, and scrolled OSC 8 clicks', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final bus = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var clipboardText = '';
+    bus.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboardText = (call.arguments as Map)['text'] as String;
+        return null;
+      }
+      if (call.method == 'Clipboard.getData') {
+        return <String, dynamic>{'text': clipboardText};
+      }
+      return null;
+    });
+    addTearDown(
+      () => bus.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    final engine = _InteractionFixtureEngine();
+    final profile = blank('本地');
+    profile['hosts'].add(<String, dynamic>{
+      'name': 'Scrolled Tmux',
+      'id': 'st1',
+      'ip': '192.0.2.89',
+      'port': 22,
+      'user': 'root',
+      'auth': '密码',
+      'secret': 'fixture',
+      'proxy': 'direct',
+    });
+
+    await tester.pumpWidget(
+      DeskApp(
+        engine: engine,
+        seed: {
+          'people': [profile],
+          'ui': <String, dynamic>{},
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final hostCard = find.byKey(const ValueKey('record-st1'));
+    await tester.tap(hostCard);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(hostCard);
+    await tester.pump(const Duration(milliseconds: 380));
+    await tester.pumpAndSettle();
+
+    engine.event!({'event': 'ready', 'sid': engine.sid});
+    // Simulate tmux alt-buffer + mouse mode + heavy scrolling output (Screenshot 1 state).
+    final buf = StringBuffer('\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h');
+    for (var i = 0; i < 40; i++) {
+      if (i == 30) {
+        buf.write(
+          'Rate 0.95 / 0.97 \x1b]8;;https://www.workbuddy.ai/profile/plans-usage\x1b\\WorkBuddy 消耗明细\x1b]8;;\x1b\\\r\n',
+        );
+      } else {
+        buf.write('output-line-$i sample text\r\n');
+      }
+    }
+    engine.output(buf.toString());
+    await tester.pumpAndSettle();
+
+    final viewFinder = find.byType(TerminalView);
+    final viewState = tester.state<TerminalViewState>(viewFinder);
+    final tv = tester.widget<TerminalView>(viewFinder);
+    final render = viewState.renderTerminal;
+    final cellSize = render.cellSize;
+
+    // Locate the scrolled row containing 'Rate 0.95 / 0.97'.
+    var targetRow = -1;
+    for (var r = 0; r < tv.terminal.buffer.lines.length; r++) {
+      if (tv.terminal.buffer.lines[r].getText().contains('Rate 0.95 / 0.97')) {
+        targetRow = r;
+        break;
+      }
+    }
+    expect(targetRow, greaterThanOrEqualTo(0));
+
+    Offset cellCenter(int col, int row) {
+      final topLeft = render.localToGlobal(
+        render.getOffset(CellOffset(col, row)),
+      );
+      return topLeft + Offset(cellSize.width * 0.5, cellSize.height * 0.5);
+    }
+
+    // 1. Shift + Left-Drag on scrolled row in live tmux pane works and copies via Ctrl+C.
+    engine.writes.clear();
+    await tester.sendKeyDownEvent(
+      LogicalKeyboardKey.shiftLeft,
+      platform: 'windows',
+    );
+    final shiftDrag = await tester.startGesture(
+      cellCenter(5, targetRow),
+      kind: ui.PointerDeviceKind.mouse,
+      buttons: kPrimaryButton,
+    );
+    await shiftDrag.moveTo(cellCenter(15, targetRow));
+    await shiftDrag.up();
+    await shiftDrag.removePointer();
+    await tester.sendKeyUpEvent(
+      LogicalKeyboardKey.shiftLeft,
+      platform: 'windows',
+    );
+    await tester.pump();
+    expect(engine.writes, isEmpty);
+    expect(tv.controller!.selection, isNotNull);
+    expect(tv.terminal.buffer.getText(tv.controller!.selection), '0.95 / 0.97');
+
+    await tester.sendKeyDownEvent(
+      LogicalKeyboardKey.controlLeft,
+      platform: 'windows',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC, platform: 'windows');
+    await tester.sendKeyUpEvent(
+      LogicalKeyboardKey.controlLeft,
+      platform: 'windows',
+    );
+    await tester.pump();
+    expect(clipboardText, '0.95 / 0.97');
+    expect(engine.writes, isEmpty);
+
+    // 2. Plain Left-Drag on scrolled row also selects cleanly.
+    final plainDrag = await tester.startGesture(
+      cellCenter(0, targetRow),
+      kind: ui.PointerDeviceKind.mouse,
+      buttons: kPrimaryButton,
+    );
+    await plainDrag.moveTo(cellCenter(3, targetRow));
+    await plainDrag.up();
+    await plainDrag.removePointer();
+    await tester.pump();
+    expect(tv.controller!.selection, isNotNull);
+    expect(tv.terminal.buffer.getText(tv.controller!.selection), 'Rate');
+
+    // 3. Scrolled OSC 8 hyperlink on that row is still clickable.
+    tv.controller!.clearSelection();
+    await tester.pump(const Duration(milliseconds: 350));
+    engine.openedUrls.clear();
+    final click = await tester.startGesture(
+      cellCenter(20, targetRow),
+      kind: ui.PointerDeviceKind.mouse,
+      buttons: kPrimaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 30));
+    await click.up();
+    await click.removePointer();
+    await tester.pump();
+    expect(engine.openedUrls, ['https://www.workbuddy.ai/profile/plans-usage']);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 400));
+  });
 }

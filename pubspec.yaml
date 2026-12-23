@@ -1,7 +1,7 @@
 name: vkssh
 description: Cross-platform SSH and SFTP client
 publish_to: none
-version: 0.5.23+28
+version: 0.5.24+29
 environment:
   sdk: ^3.10.0
 dependencies:
