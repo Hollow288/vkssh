@@ -155,6 +155,26 @@ extension _Dock on _Desk {
             ),
           ),
           if (s.mode == 0) linkMenu(s, !slim),
+          if (s.mode == 2 && s.bottom) ...[
+            tool(
+              s.historySearch != null ? L.x : L.search,
+              s.historySearch != null ? '关闭搜索' : '搜索历史',
+              () {
+                s.historySearch = s.historySearch == null ? '' : null;
+                if (s.historySearch == null) resumeInput(s);
+                refresh();
+              },
+              width: slim ? 31 : 30,
+              c: s.historySearch != null ? green : muted,
+            ),
+            if (!slim) space(4),
+            tool(
+              L.refreshCw,
+              '刷新历史',
+              s.ready && !s.historyLoading ? () => refreshHistory(s) : null,
+              width: slim ? 31 : 30,
+            ),
+          ],
           if (!slim) space(9),
           tool(
             s.full ? L.minimize2 : L.maximize2,

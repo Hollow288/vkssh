@@ -11,6 +11,7 @@ use russh::{
     ChannelMsg,
 };
 use russh_sftp::{client::SftpSession, protocol::OpenFlags};
+use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::{
@@ -427,14 +428,14 @@ fn parse_os(raw: &str) -> Option<(&'static str, String)> {
     None
 }
 
-async fn exec_stdout(conn: &Handle, command: &str) -> Option<String> {
+async fn exec_bytes(conn: &Handle, command: &str, max_bytes: usize) -> Option<Vec<u8>> {
     let mut c = conn.channel_open_session().await.ok()?;
     c.exec(true, command).await.ok()?;
     let mut out = Vec::new();
     while let Some(msg) = c.wait().await {
         match msg {
             ChannelMsg::Data { data } => {
-                let room = 8192usize.saturating_sub(out.len());
+                let room = max_bytes.saturating_sub(out.len());
                 if room > 0 {
                     out.extend_from_slice(&data[..data.len().min(room)]);
                 }
@@ -444,7 +445,280 @@ async fn exec_stdout(conn: &Handle, command: &str) -> Option<String> {
             _ => {}
         }
     }
+    Some(out)
+}
+
+async fn exec_stdout(conn: &Handle, command: &str) -> Option<String> {
+    let out = exec_bytes(conn, command, 8192).await?;
     Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+const HISTORY_LIMIT: usize = 300;
+const HISTORY_TAIL_BYTES: usize = 65536;
+const HISTORY_MAX_CMD_LEN: usize = 4096;
+
+const HISTORY_PROBE: &str = r#"/bin/sh -c '
+pick=""
+fmt=""
+try_file() {
+  [ -z "$pick" ] && [ -n "$1" ] && [ -r "$1" ] && [ -s "$1" ] && pick="$1" && fmt="$2"
+}
+xdg="${XDG_DATA_HOME:-$HOME/.local/share}"
+zdot="${ZDOTDIR:-$HOME}"
+if [ -n "${HISTFILE:-}" ] && [ -r "$HISTFILE" ] && [ -s "$HISTFILE" ]; then
+  case "$HISTFILE" in
+    *zsh*) try_file "$HISTFILE" zsh ;;
+    *fish*) try_file "$HISTFILE" fish ;;
+    *bash*) try_file "$HISTFILE" bash ;;
+    *) try_file "$HISTFILE" plain ;;
+  esac
+fi
+case "${SHELL:-}" in
+  *zsh)
+    try_file "$zdot/.zsh_history" zsh
+    try_file "$HOME/.zsh_history" zsh
+    try_file "$HOME/.zhistory" zsh
+    ;;
+  *fish)
+    try_file "$xdg/fish/fish_history" fish
+    try_file "$HOME/.local/share/fish/fish_history" fish
+    ;;
+  */ash|ash|*/dash|dash|*/sh|sh|*/ksh|ksh|*/mksh|mksh)
+    try_file "$HOME/.ash_history" plain
+    try_file "$HOME/.sh_history" plain
+    ;;
+esac
+try_file "$HOME/.bash_history" bash
+try_file "$zdot/.zsh_history" zsh
+try_file "$HOME/.zsh_history" zsh
+try_file "$HOME/.zhistory" zsh
+try_file "$xdg/fish/fish_history" fish
+try_file "$HOME/.local/share/fish/fish_history" fish
+try_file "$HOME/.ash_history" plain
+try_file "$HOME/.sh_history" plain
+try_file "$HOME/.history" plain
+if [ -z "$pick" ]; then
+  printf "VKSSH_HIST=none:full\n"
+  exit 0
+fi
+if sz=$(wc -c < "$pick" 2>/dev/null) && [ "$sz" -gt 65536 ] 2>/dev/null; then
+  if tail -c 1 "$pick" >/dev/null 2>&1; then
+    printf "VKSSH_HIST=%s:partial\n" "$fmt"
+    tail -c 65536 "$pick" 2>/dev/null
+  else
+    printf "VKSSH_HIST=%s:full\n" "$fmt"
+    tail -n 800 "$pick" 2>/dev/null
+  fi
+else
+  printf "VKSSH_HIST=%s:full\n" "$fmt"
+  cat "$pick" 2>/dev/null
+fi
+'"#;
+
+fn unmetafy_zsh(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x83 && i + 1 < bytes.len() {
+            out.push(bytes[i + 1] ^ 0x20);
+            i += 2;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn unescape_fish_cmd(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn strip_zsh_extended(line: &str) -> &str {
+    if let Some(rest) = line.strip_prefix(": ") {
+        if let Some((meta, cmd)) = rest.split_once(';') {
+            if let Some((ts, dur)) = meta.split_once(':') {
+                if !ts.is_empty()
+                    && !dur.is_empty()
+                    && ts.bytes().all(|b| b.is_ascii_digit())
+                    && dur.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return cmd;
+                }
+            }
+        }
+    }
+    line
+}
+
+fn is_bash_timestamp(line: &str) -> bool {
+    line.strip_prefix('#')
+        .is_some_and(|rest| rest.len() >= 9 && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn normalize_history_command(raw: &str) -> Option<String> {
+    let trimmed_end = raw.trim_end_matches(['\r', '\n']);
+    if trimmed_end.is_empty() || trimmed_end.starts_with(' ') {
+        return None;
+    }
+    if trimmed_end.len() > HISTORY_MAX_CMD_LEN {
+        return None;
+    }
+    if trimmed_end.chars().any(|c| {
+        let cp = c as u32;
+        (cp < 0x20 && c != '\n') || cp == 0x7f || (0x80..=0x9f).contains(&cp)
+    }) {
+        return None;
+    }
+    Some(trimmed_end.to_owned())
+}
+
+fn is_zsh_continuation(line: &str) -> bool {
+    line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+}
+
+fn parse_history(raw: &[u8], limit: usize) -> Vec<String> {
+    let (fmt, partial, body) = if raw.starts_with(b"VKSSH_HIST=") {
+        let Some(nl) = raw.iter().position(|&b| b == b'\n') else {
+            return Vec::new();
+        };
+        let header = String::from_utf8_lossy(&raw[b"VKSSH_HIST=".len()..nl]);
+        let header = header.trim();
+        let (fmt, mode) = header.split_once(':').unwrap_or((header, "full"));
+        (fmt.to_owned(), mode == "partial", &raw[nl + 1..])
+    } else {
+        ("plain".to_owned(), false, raw)
+    };
+
+    if fmt == "none" {
+        return Vec::new();
+    }
+
+    let body = if partial {
+        match body.iter().position(|&b| b == b'\n') {
+            Some(nl) => &body[nl + 1..],
+            None => return Vec::new(),
+        }
+    } else {
+        body
+    };
+
+    let decoded = if fmt == "zsh" {
+        String::from_utf8_lossy(&unmetafy_zsh(body)).into_owned()
+    } else {
+        String::from_utf8_lossy(body).into_owned()
+    };
+
+    let mut entries = Vec::new();
+    match fmt.as_str() {
+        "zsh" => {
+            let mut current: Option<String> = None;
+            for raw_line in decoded.split('\n') {
+                let line = raw_line.trim_end_matches('\r');
+                if let Some(mut buf) = current.take() {
+                    if is_zsh_continuation(line) {
+                        buf.push('\n');
+                        buf.push_str(&line[..line.len() - 1]);
+                        current = Some(buf);
+                    } else {
+                        buf.push('\n');
+                        buf.push_str(line);
+                        entries.push(buf);
+                    }
+                    continue;
+                }
+                let cmd = strip_zsh_extended(line);
+                if is_zsh_continuation(cmd) {
+                    current = Some(cmd[..cmd.len() - 1].to_owned());
+                } else if !cmd.is_empty() {
+                    entries.push(cmd.to_owned());
+                }
+            }
+            if let Some(buf) = current {
+                if !buf.is_empty() {
+                    entries.push(buf);
+                }
+            }
+        }
+        "fish" => {
+            for raw_line in decoded.split('\n') {
+                let line = raw_line.trim_end_matches('\r');
+                if let Some(rest) = line.strip_prefix("- cmd: ") {
+                    entries.push(unescape_fish_cmd(rest));
+                }
+            }
+        }
+        "bash" => {
+            for raw_line in decoded.split('\n') {
+                let line = raw_line.trim_end_matches('\r');
+                if is_bash_timestamp(line) {
+                    continue;
+                }
+                entries.push(line.to_owned());
+            }
+        }
+        _ => {
+            for raw_line in decoded.split('\n') {
+                entries.push(raw_line.trim_end_matches('\r').to_owned());
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for entry in entries.into_iter().rev() {
+        if let Some(cmd) = normalize_history_command(&entry) {
+            if seen.insert(cmd.clone()) {
+                out.push(cmd);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn fetch_history(conn: &Handle) -> Vec<String> {
+    let probe = async {
+        if let Some(raw) = exec_bytes(conn, HISTORY_PROBE, HISTORY_TAIL_BYTES + 4096).await {
+            if raw.starts_with(b"VKSSH_HIST=") {
+                return parse_history(&raw, HISTORY_LIMIT);
+            }
+        }
+        if let Some(raw) = exec_bytes(
+            conn,
+            r#"cmd /c if exist "%APPDATA%\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt" type "%APPDATA%\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt""#,
+            HISTORY_TAIL_BYTES + 4096,
+        )
+        .await
+        {
+            if !raw.is_empty() {
+                return parse_history(&raw, HISTORY_LIMIT);
+            }
+        }
+        Vec::new()
+    };
+    timeout(Duration::from_secs(4), probe)
+        .await
+        .unwrap_or_default()
 }
 
 async fn detect_os(conn: &Handle) -> Option<(&'static str, String)> {
@@ -528,7 +802,30 @@ elif [ -r "$HOME/.profile" ]; then
 elif [ -r "$HOME/.bashrc" ]; then
   . "$HOME/.bashrc"
 fi
-__desk_pwd(){ printf "\033]777;desk;%s\007" "$(printf %s "$PWD" | base64 | tr -d "\n")"; }
+__desk_hlast() {
+  local h
+  h=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null) || return
+  h=${h#"${h%%[! ]*}"}
+  __desk_cn=${h%%[!0-9]*}
+  h=${h#"$__desk_cn"}
+  __desk_cc=${h#[ *] }
+}
+__desk_hlast
+__desk_hn=${__desk_cn:-}
+__desk_hc=${__desk_cc:-}
+__desk_pwd() {
+  local ec=$?
+  printf "\033]777;desk;%s\007" "$(printf %s "$PWD" | base64 | tr -d "\n")"
+  __desk_hlast
+  if [ -n "${__desk_cn:-}" ] && { [ "$__desk_cn" != "$__desk_hn" ] || [ "$__desk_cc" != "$__desk_hc" ]; }; then
+    __desk_hn=$__desk_cn
+    __desk_hc=$__desk_cc
+    case "$__desk_cc" in ""|" "*) ;; *)
+      [ "${#__desk_cc}" -le 4096 ] && printf "\033]777;hist;%s\007" "$(printf %s "$__desk_cc" | base64 | tr -d "\n")"
+    ;; esac
+  fi
+  return "$ec"
+}
 PROMPT_COMMAND="__desk_pwd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 PS1="$PS1"'\[\e]133;B\a\]'
 PS0='\[\e]133;C\a\]'"#;
@@ -640,6 +937,13 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
             emit(json!({"sid":sid,"event":"os","os":os,"label":label}));
         }
     });
+    if terminal {
+        let ch = conn.clone();
+        tasks.spawn(async move {
+            let items = fetch_history(&ch).await;
+            emit(json!({"sid":sid,"event":"history","items":items}));
+        });
+    }
     loop {
         tokio::select! {
          Some(s)=files_rx.recv(),if files.is_none()=>{files=Some(s)},
@@ -659,6 +963,7 @@ pub async fn run(sid: u64, m: Value, mut rx: Rx) -> Result<()> {
             "write"=>if let Some(c)=&shell{c.data(strval(&m,"text").as_bytes()).await?},
             "resize"=>if let Some(c)=&shell{c.window_change(m["cols"].as_u64().unwrap_or(80) as u32,m["rows"].as_u64().unwrap_or(24) as u32,0,0).await?},
             "monitor"=>{let c=conn.clone();tasks.spawn(async move{reply(&m,timeout(Duration::from_secs(9),monitor(&c, m["memory"]==true)).await.unwrap_or_else(|_|Err(anyhow!("监控超时"))))});},
+            "history"=>{let c=conn.clone();tasks.spawn(async move{reply(&m,Ok(json!(fetch_history(&c).await)))});},
             _=>{
              if files.is_none(){files=files_rx.try_recv().ok();}
              if let Some(s)=files.clone(){tasks.spawn(async move{reply(&m,files::file_op(sid,&s,&m).await)});}
@@ -734,11 +1039,48 @@ mod tests {
         assert!(dark_cmd.contains("COLORTERM=\"${COLORTERM:-truecolor}\""));
         assert!(dark_cmd.contains("COLORFGBG=\"${COLORFGBG:-15;0}\""));
         assert!(dark_cmd.contains("__desk_pwd"));
+        assert!(dark_cmd.contains("777;hist;"));
         assert!(dark_cmd.contains("/etc/motd"));
         assert!(dark_cmd.contains("/run/motd.dynamic"));
         assert!(dark_cmd.contains("lastlog"));
         assert!(dark_cmd.contains("/etc/profile"));
         let light_cmd = bash_command(false);
         assert!(light_cmd.contains("COLORFGBG=\"${COLORFGBG:-0;15}\""));
+    }
+
+    #[test]
+    fn parses_bash_history_with_timestamps_dedup_and_partial_skip() {
+        let raw = b"VKSSH_HIST=bash:partial\ntruncated_fragment\n#1700000001\nls -la\n secret_cmd\n#1700000002\ngit status\n#1700000003\nls -la\n";
+        assert_eq!(parse_history(raw, 10), vec!["ls -la", "git status"]);
+        assert_eq!(parse_history(b"VKSSH_HIST=none:full\n", 10), Vec::<String>::new());
+    }
+
+    #[test]
+    fn parses_zsh_history_with_extended_format_metafy_and_continuation() {
+        // "日志" in UTF-8: E6 97 A5 E5 BF 97
+        // Metafied byte 0x97 -> 0x83, (0x97 ^ 0x20 = 0xB7)
+        let mut raw = b"VKSSH_HIST=zsh:full\n: 1700000001:0;echo ".to_vec();
+        raw.extend_from_slice(&[0xe6, 0x83, 0xb7, 0xa5, 0xe5, 0xbf, 0x83, 0xb7]);
+        raw.extend_from_slice(
+            b"\n: 1700000002:0;printf '\\\\'\n: 1700000003:0;for i in 1 2; do\\\necho $i\\\ndone\n",
+        );
+        assert_eq!(
+            parse_history(&raw, 10),
+            vec![
+                "for i in 1 2; do\necho $i\ndone",
+                "printf '\\\\'",
+                "echo 日志",
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_fish_history_and_respects_limit() {
+        let raw = b"VKSSH_HIST=fish:full\n- cmd: echo a\\\\b\n  when: 1700000001\n- cmd: git log\\n--oneline\n  when: 1700000002\n- cmd: ls\n  when: 1700000003\n";
+        assert_eq!(parse_history(raw, 2), vec!["ls", "git log\n--oneline"]);
+        assert_eq!(
+            parse_history(raw, 10),
+            vec!["ls", "git log\n--oneline", r"echo a\b"]
+        );
     }
 }

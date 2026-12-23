@@ -36,6 +36,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
  send('connect',sid=1,host=dict(host,integrate='bash',elevate='/usr/lib/openssh/sftp-server'),known={},kind='ssh')
  key=wait('fingerprint');send('trust',sid=1,ok=True);assert wait('ready')['linked'];wait('data');assert wait('files')['home']=='/home/tester'
  detected=wait('os');assert detected['sid']==1 and detected['os']=='ubuntu' and 'Ubuntu' in detected['label']
+ hist=wait('history');assert hist['sid']==1 and hist['items']==['df -h','git status']
+ send('history',sid=1,id=22);assert wait(id=22)['data']==['df -h','git status']
  send('write',sid=1,text='hello\r');assert b'hello' in base64.b64decode(wait('data')['bytes'])
  send('monitor',sid=1,id=5);assert 'Linux' in wait(id=5)['data']
  send('monitor',sid=1,id=10,memory=True)

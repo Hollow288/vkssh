@@ -127,373 +127,434 @@ extension _Settings on _Desk {
           ],
         ),
       );
-  Widget split(Widget a, Widget b) => LayoutBuilder(
-    builder: (_, box) => box.maxWidth < 660
-        ? Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              a,
-              Divider(height: 40, color: line),
-              b,
-            ],
-          )
-        : IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: a),
-                VerticalDivider(width: box.maxWidth * .07, color: line),
-                Expanded(child: b),
-              ],
-            ),
-          ),
-  );
   Widget col(List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: children,
   );
   Widget settings() {
+    final padX = compact
+        ? 15.0
+        : wide
+        ? 38.0
+        : 24.0;
+    final padY = compact ? 15.0 : 30.0;
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1330),
-        child: ListView(
-          key: ValueKey(page),
-          padding: EdgeInsets.symmetric(
-            vertical: compact ? 15 : 30,
-            horizontal: compact
-                ? 15
-                : wide
-                ? 38
-                : 24,
-          ),
-          children: [
-            txt(navNames[page], fs: 18, bold: true),
-            Divider(height: 46, color: line),
-            if (page == 3)
-              appearance()
-            else if (page == 4)
-              accounts()
-            else if (p['known'].isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(28),
-                child: Center(child: txt('暂无已信任的主机', c: muted)),
-              )
-            else
-              for (final entry in (p['known'] as Map).entries)
-                ListTile(
-                  leading: ico(L.shieldCheck, c: green),
-                  title: txt(entry.key),
-                  subtitle: SelectableText(
-                    entry.value,
-                    style: style(c: muted, face: font, fs: 12),
-                  ),
-                  trailing: btn(L.trash2, '移除指纹', () async {
-                    if (await confirm('移除指纹', '下次连接必须重新核验该主机。')) {
-                      p['known'].remove(entry.key);
-                      save();
-                    }
-                  }),
-                ),
-          ],
-        ),
+        child: page == 3
+            ? appearancePage(padX: padX, padY: padY)
+            : ListView(
+                key: ValueKey(page),
+                padding: EdgeInsets.symmetric(vertical: padY, horizontal: padX),
+                children: [
+                  txt(navNames[page], fs: 18, bold: true),
+                  Divider(height: 46, color: line),
+                  if (page == 4)
+                    accounts()
+                  else if (p['known'].isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Center(child: txt('暂无已信任的主机', c: muted)),
+                    )
+                  else
+                    for (final entry in (p['known'] as Map).entries)
+                      ListTile(
+                        leading: ico(L.shieldCheck, c: green),
+                        title: txt(entry.key),
+                        subtitle: SelectableText(
+                          entry.value,
+                          style: style(c: muted, face: font, fs: 12),
+                        ),
+                        trailing: btn(L.trash2, '移除指纹', () async {
+                          if (await confirm('移除指纹', '下次连接必须重新核验该主机。')) {
+                            p['known'].remove(entry.key);
+                            save();
+                          }
+                        }),
+                      ),
+                ],
+              ),
       ),
     );
   }
 
-  Widget appearance() {
-    final ansi = terminalTheme();
-    return split(
-      col([
-        head(L.palette, '配色主题', [
-          btn(L.upload, '导入主题', importPalette),
-          btn(L.download, '导出主题', exportPalette),
-        ]),
-        Column(
+  Widget appearanceThemes() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (var i = 0; i < builtinThemes.length; i += 2) ...[
+        if (i > 0) space(10),
+        Row(
           children: [
-            for (var i = 0; i < builtinThemes.length; i += 2) ...[
-              if (i > 0) space(10),
-              Row(
-                children: [
-                  for (var j = 0; j < 2; j++) ...[
-                    if (j > 0) space(10),
-                    Expanded(
-                      child: i + j < builtinThemes.length
-                          ? () {
-                              final t = builtinThemes[i + j];
-                              final selected = themeId == t.id;
-                              return InkWell(
-                                borderRadius: radius,
-                                onTap: () {
-                                  ui['theme'] = t.id;
-                                  save();
-                                },
-                                child: Container(
-                                  clipBehavior: Clip.antiAlias,
-                                  decoration: BoxDecoration(
-                                    border: Border.all(
-                                      color: selected ? green : line,
-                                    ),
-                                    borderRadius: radius,
-                                    color: surface,
+            for (var j = 0; j < 2; j++) ...[
+              if (j > 0) space(10),
+              Expanded(
+                child: i + j < builtinThemes.length
+                    ? () {
+                        final t = builtinThemes[i + j];
+                        final selected = themeId == t.id;
+                        return InkWell(
+                          borderRadius: radius,
+                          onTap: () {
+                            ui['theme'] = t.id;
+                            save();
+                          },
+                          child: Container(
+                            clipBehavior: Clip.antiAlias,
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: selected ? green : line,
+                              ),
+                              borderRadius: radius,
+                              color: surface,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Container(
+                                  height: 12,
+                                  color: t.bar,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
                                   ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
                                     children: [
-                                      Container(
-                                        height: 12,
-                                        color: t.bar,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                        ),
-                                        child: Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.end,
-                                          children: [
-                                            for (final dot in [
-                                              t.accent,
-                                              t.secondary,
-                                              t.warn,
-                                            ])
-                                              Container(
-                                                width: 5,
-                                                height: 5,
-                                                margin: const EdgeInsets.only(
-                                                  left: 4,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: dot,
-                                                  shape: BoxShape.circle,
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                      Container(
-                                        height: compact ? 42 : 48,
-                                        alignment: Alignment.center,
-                                        color: t.terminal,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                        ),
-                                        child: Text.rich(
-                                          TextSpan(
-                                            style: style(
-                                              face: font,
-                                              fs: compact ? 11.5 : 12.5,
-                                              c: t.fg,
-                                            ),
-                                            children: [
-                                              TextSpan(
-                                                text: '~ ❯ ',
-                                                style: TextStyle(
-                                                  color: t.prompt,
-                                                ),
-                                              ),
-                                              const TextSpan(text: 'ls -a'),
-                                            ],
+                                      for (final dot in [
+                                        t.accent,
+                                        t.secondary,
+                                        t.warn,
+                                      ])
+                                        Container(
+                                          width: 5,
+                                          height: 5,
+                                          margin: const EdgeInsets.only(
+                                            left: 4,
                                           ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                                          decoration: BoxDecoration(
+                                            color: dot,
+                                            shape: BoxShape.circle,
+                                          ),
                                         ),
-                                      ),
-                                      Container(
-                                        color: selected ? activeBg : surface,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 9,
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Expanded(
-                                              child: txt(
-                                                t.name,
-                                                fs: 12,
-                                                c: selected ? green : ink,
-                                              ),
-                                            ),
-                                            if (selected)
-                                              ico(L.check, c: green, size: 15),
-                                          ],
-                                        ),
-                                      ),
                                     ],
                                   ),
                                 ),
-                              );
-                            }()
-                          : const SizedBox.shrink(),
-                    ),
-                  ],
-                ],
+                                Container(
+                                  height: compact ? 42 : 48,
+                                  alignment: Alignment.center,
+                                  color: t.terminal,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  child: Text.rich(
+                                    TextSpan(
+                                      style: style(
+                                        face: font,
+                                        fs: compact ? 11.5 : 12.5,
+                                        c: t.fg,
+                                      ),
+                                      children: [
+                                        TextSpan(
+                                          text: '~ ❯ ',
+                                          style: TextStyle(color: t.prompt),
+                                        ),
+                                        const TextSpan(text: 'ls -a'),
+                                      ],
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                Container(
+                                  color: selected ? activeBg : surface,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 9,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: txt(
+                                          t.name,
+                                          fs: 12,
+                                          c: selected ? green : ink,
+                                        ),
+                                      ),
+                                      if (selected)
+                                        ico(L.check, c: green, size: 15),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }()
+                    : const SizedBox.shrink(),
               ),
             ],
           ],
         ),
-        if (ui['custom'] != null) ...[
-          gap,
-          Row(
-            children: [
-              Expanded(
-                child: btn(
-                  ui['theme'] == 'custom' ? L.check : L.palette,
-                  ui['custom']['name'],
-                  () {
-                    ui['theme'] = 'custom';
-                    save();
-                  },
-                  chosen: ui['theme'] == 'custom',
-                  text: true,
-                  width: double.infinity,
-                ),
-              ),
-              btn(L.trash2, '移除主题', () async {
-                if (!await confirm('移除主题', '删除本地自定义主题？')) return;
-                if (ui['theme'] == 'custom') ui['theme'] = ui['custom']['base'];
-                ui.remove('custom');
-                save();
-              }),
-            ],
-          ),
-        ],
-        Divider(height: 42, color: line),
-        head(L.type, '终端字体'),
+      ],
+      if (ui['custom'] != null) ...[
+        gap,
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: select(ui, 'font', '字体系列', {
-                mono: mono,
-                'Fira Code': 'Fira Code',
-                'monospace': '系统等宽',
-              }, changed: () => save()),
+              child: btn(
+                ui['theme'] == 'custom' ? L.check : L.palette,
+                ui['custom']['name'],
+                () {
+                  ui['theme'] = 'custom';
+                  save();
+                },
+                chosen: ui['theme'] == 'custom',
+                text: true,
+                width: double.infinity,
+              ),
             ),
+            btn(L.trash2, '移除主题', () async {
+              if (!await confirm('移除主题', '删除本地自定义主题？')) return;
+              if (ui['theme'] == 'custom') ui['theme'] = ui['custom']['base'];
+              ui.remove('custom');
+              save();
+            }),
+          ],
+        ),
+      ],
+    ],
+  );
+
+  Widget appearanceFontControls() => col([
+    head(L.type, '终端字体'),
+    Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: select(ui, 'font', '字体系列', {
+            mono: mono,
+            'Fira Code': 'Fira Code',
+            'monospace': '系统等宽',
+          }, changed: () => save()),
+        ),
+        gap,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            txt('字号', fs: 12, c: muted),
             gap,
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                txt('字号', fs: 12, c: muted),
-                gap,
-                Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(color: line),
-                    borderRadius: radius,
+            Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: line),
+                borderRadius: radius,
+              ),
+              child: Row(
+                children: [
+                  btn(
+                    L.minus,
+                    '缩小字号',
+                    size <= 11
+                        ? null
+                        : () {
+                            ui['size'] = size - 1;
+                            save();
+                          },
                   ),
-                  child: Row(
-                    children: [
-                      btn(
-                        L.minus,
-                        '缩小字号',
-                        size <= 11
-                            ? null
-                            : () {
-                                ui['size'] = size - 1;
-                                save();
-                              },
-                      ),
-                      txt(' ${size.toInt()} '),
-                      btn(
-                        L.plus,
-                        '放大字号',
-                        size >= 22
-                            ? null
-                            : () {
-                                ui['size'] = size + 1;
-                                save();
-                              },
-                      ),
-                    ],
+                  txt(' ${size.toInt()} '),
+                  btn(
+                    L.plus,
+                    '放大字号',
+                    size >= 22
+                        ? null
+                        : () {
+                            ui['size'] = size + 1;
+                            save();
+                          },
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
+      ],
+    ),
+  ]);
+
+  Widget appearancePreview() {
+    final ansi = terminalTheme();
+    return col([
+      head(L.squareTerminal, '终端预览', [
+        txt('$font · ${size.toInt()} px', fs: 12, c: muted),
       ]),
-      col([
-        SizedBox(height: compact ? 0 : 6),
-        head(L.squareTerminal, '终端预览', [
-          txt('$font · ${size.toInt()} px', fs: 12, c: muted),
-        ]),
-        Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: 18,
-            vertical: compact ? 16 : 22,
-          ),
-          decoration: BoxDecoration(
-            color: black,
-            borderRadius: radius,
-            border: Border.all(color: line),
-          ),
-          child: Text.rich(
-            TextSpan(
-              style: style(
-                fs: size,
-                face: font,
-                c: ansi.foreground,
-              ).copyWith(height: 1.55, fontWeight: const FontWeight(450)),
-              children: [
-                for (final cmd in ['pwd', 'ls -F', 'git status -sb', '']) ...[
+      Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: 18,
+          vertical: compact ? 16 : 22,
+        ),
+        decoration: BoxDecoration(
+          color: black,
+          borderRadius: radius,
+          border: Border.all(color: line),
+        ),
+        child: Text.rich(
+          TextSpan(
+            style: style(
+              fs: size,
+              face: font,
+              c: ansi.foreground,
+            ).copyWith(height: 1.55, fontWeight: const FontWeight(450)),
+            children: [
+              for (final cmd in ['pwd', 'ls -F', 'git status -sb', '']) ...[
+                TextSpan(
+                  text: 'hollow@web',
+                  style: TextStyle(color: ansi.brightGreen),
+                ),
+                TextSpan(
+                  text: ':~/src',
+                  style: TextStyle(color: ansi.brightBlue),
+                ),
+                TextSpan(text: '\$ $cmd'),
+                if (cmd == 'pwd') const TextSpan(text: '\n/home/hollow/src\n'),
+                if (cmd == 'ls -F')
                   TextSpan(
-                    text: 'hollow@web',
-                    style: TextStyle(color: ansi.brightGreen),
-                  ),
-                  TextSpan(
-                    text: ':~/src',
+                    text: '\nbin/   config/   README.md\n',
                     style: TextStyle(color: ansi.brightBlue),
                   ),
-                  TextSpan(text: '\$ $cmd'),
-                  if (cmd == 'pwd')
-                    const TextSpan(text: '\n/home/hollow/src\n'),
-                  if (cmd == 'ls -F')
-                    TextSpan(
-                      text: '\nbin/   config/   README.md\n',
-                      style: TextStyle(color: ansi.brightBlue),
-                    ),
-                  if (cmd.startsWith('git'))
-                    TextSpan(
-                      text: '\n## main...origin/main\n M config/app.yml\n',
-                      style: TextStyle(color: ansi.cyan),
-                    ),
-                  if (cmd == '')
-                    TextSpan(
-                      text: '▉',
-                      style: TextStyle(color: ansi.brightGreen),
-                    ),
-                ],
+                if (cmd.startsWith('git'))
+                  TextSpan(
+                    text: '\n## main...origin/main\n M config/app.yml\n',
+                    style: TextStyle(color: ansi.cyan),
+                  ),
+                if (cmd == '')
+                  TextSpan(
+                    text: '▉',
+                    style: TextStyle(color: ansi.brightGreen),
+                  ),
               ],
-            ),
+            ],
           ),
         ),
-        const SizedBox(height: 17),
-        Row(
-          children: [
-            txt('ANSI', face: font, c: muted, fs: 12),
-            for (final color in [
-              ansi.red,
-              ansi.yellow,
-              ansi.green,
-              ansi.cyan,
-              ansi.blue,
-              ansi.magenta,
-              ansi.brightBlack,
-              ansi.foreground,
-            ])
-              Expanded(
-                child: Container(
-                  height: 16,
-                  margin: const EdgeInsets.only(left: 7),
-                  decoration: BoxDecoration(
-                    color: color,
-                    borderRadius: BorderRadius.circular(3),
-                  ),
+      ),
+      const SizedBox(height: 17),
+      Row(
+        children: [
+          txt('ANSI', face: font, c: muted, fs: 12),
+          for (final color in [
+            ansi.red,
+            ansi.yellow,
+            ansi.green,
+            ansi.cyan,
+            ansi.blue,
+            ansi.magenta,
+            ansi.brightBlack,
+            ansi.foreground,
+          ])
+            Expanded(
+              child: Container(
+                height: 16,
+                margin: const EdgeInsets.only(left: 7),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(3),
                 ),
               ),
-          ],
-        ),
-      ]),
+            ),
+        ],
+      ),
+    ]);
+  }
+
+  Widget appearancePage({required double padX, required double padY}) {
+    return LayoutBuilder(
+      builder: (_, box) {
+        final contentWidth = box.maxWidth - padX * 2;
+        final twoColumns = contentWidth >= 660 && box.maxHeight >= 360;
+        final themeHeader = head(L.palette, '配色主题', [
+          btn(L.upload, '导入主题', importPalette),
+          btn(L.download, '导出主题', exportPalette),
+        ]);
+        if (!twoColumns) {
+          return ListView(
+            key: const ValueKey(3),
+            padding: EdgeInsets.symmetric(vertical: padY, horizontal: padX),
+            children: [
+              txt(navNames[3], fs: 18, bold: true),
+              Divider(height: 46, color: line),
+              themeHeader,
+              appearanceThemes(),
+              Divider(height: 40, color: line),
+              appearanceFontControls(),
+              Divider(height: 40, color: line),
+              appearancePreview(),
+            ],
+          );
+        }
+        return Padding(
+          key: const ValueKey(3),
+          padding: EdgeInsets.fromLTRB(padX, padY, padX, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              KeyedSubtree(
+                key: const ValueKey('settings-title'),
+                child: txt(navNames[3], fs: 18, bold: true),
+              ),
+              Divider(height: 32, color: line),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 10),
+                            child: themeHeader,
+                          ),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              key: const ValueKey('appearance-theme-scroll'),
+                              primary: false,
+                              padding: EdgeInsets.only(
+                                right: 10,
+                                bottom: padY,
+                              ),
+                              child: appearanceThemes(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: EdgeInsets.only(bottom: padY),
+                      child: VerticalDivider(
+                        width: contentWidth * .07,
+                        color: line,
+                      ),
+                    ),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        key: const ValueKey('appearance-preview-scroll'),
+                        primary: false,
+                        padding: EdgeInsets.only(bottom: padY),
+                        child: col([
+                          const SizedBox(height: 6),
+                          appearancePreview(),
+                          Divider(height: 32, color: line),
+                          appearanceFontControls(),
+                        ]),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 

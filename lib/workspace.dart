@@ -535,7 +535,75 @@ class Session {
       pendingPath = '',
       input = '',
       osLabel = '';
+  static const int maxHistory = 300;
+  final List<String> _sessionHistory = [];
+  List<String> _remoteHistory = [];
   List<String> history = [];
+  String? historySearch;
+  bool historyLoading = false;
+  bool historyLoaded = false;
+  String? suppressedLocalCmd;
+  String? suppressedOscCmd;
+
+  static String? normalizeHistoryEntry(String raw) {
+    final cmd = raw.replaceFirst(RegExp(r'[\r\n]+$'), '');
+    if (cmd.isEmpty || cmd.startsWith(' ') || cmd.length > 4096) return null;
+    if (cmd.contains(RegExp(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]'))) {
+      return null;
+    }
+    return cmd;
+  }
+
+  void _rebuildHistory() {
+    final seen = <String>{};
+    final merged = <String>[];
+    for (final cmd in _sessionHistory) {
+      if (seen.add(cmd)) {
+        merged.add(cmd);
+        if (merged.length >= maxHistory) break;
+      }
+    }
+    if (merged.length < maxHistory) {
+      for (final cmd in _remoteHistory) {
+        if (seen.add(cmd)) {
+          merged.add(cmd);
+          if (merged.length >= maxHistory) break;
+        }
+      }
+    }
+    history = merged;
+  }
+
+  bool recordHistory(String raw) {
+    final cmd = normalizeHistoryEntry(raw);
+    if (cmd == null) return false;
+    final unchanged =
+        history.isNotEmpty &&
+        history.first == cmd &&
+        _sessionHistory.isNotEmpty &&
+        _sessionHistory.first == cmd;
+    _sessionHistory.remove(cmd);
+    _sessionHistory.insert(0, cmd);
+    if (_sessionHistory.length > maxHistory) {
+      _sessionHistory.removeRange(maxHistory, _sessionHistory.length);
+    }
+    _rebuildHistory();
+    return !unchanged;
+  }
+
+  void mergeRemoteHistory(Iterable<String> remote) {
+    final seen = <String>{};
+    final cleaned = <String>[];
+    for (final raw in remote) {
+      final cmd = normalizeHistoryEntry(raw);
+      if (cmd != null && seen.add(cmd)) {
+        cleaned.add(cmd);
+        if (cleaned.length >= maxHistory) break;
+      }
+    }
+    _remoteHistory = cleaned;
+    _rebuildHistory();
+  }
   List<J> remote = [], disk = [];
   Timer? timer;
   void close(Engine core) {
@@ -594,7 +662,10 @@ extension _Workspace on _Desk {
           ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
-      if (!explicit && s.mode == 0 && s.bottom && s.listing.search != null) {
+      if (!explicit &&
+          s.bottom &&
+          ((s.mode == 0 && s.listing.search != null) ||
+              (s.mode == 2 && s.historySearch != null))) {
         return;
       }
       s.terminalKey.currentState?.requestKeyboard();
@@ -857,12 +928,14 @@ extension _Workspace on _Desk {
         }
       }
       if (text == '\r' || text == '\n' || text == '\x03') {
-        if (text != '\x03' &&
-            s.idle &&
-            s.input.isNotEmpty &&
-            !s.input.startsWith(' ')) {
-          s.history.insert(0, s.input);
-          if (s.history.length > 150) s.history.removeLast();
+        if (text != '\x03' && s.idle && s.input.isNotEmpty) {
+          if (s.suppressedLocalCmd == s.input) {
+            s.suppressedLocalCmd = null;
+          } else if (s.recordHistory(s.input) && active == s) {
+            refresh();
+          }
+        } else {
+          s.suppressedLocalCmd = null;
         }
         s.idle = false;
         s.input = '';
@@ -901,6 +974,16 @@ extension _Workspace on _Desk {
           if (path.startsWith('/') && !path.contains(RegExp(r'[\x00-\x1f]'))) {
             s.pendingPath = path;
             if (s.link > 0 && s.files && path != s.path) ls(s, path);
+          }
+        } catch (_) {}
+      } else if (code == '777' && args.length >= 2 && args[0] == 'hist') {
+        try {
+          final cmd = utf8.decode(base64Decode(args[1]), allowMalformed: true);
+          if (s.suppressedOscCmd == cmd) {
+            s.suppressedOscCmd = null;
+          } else {
+            s.suppressedOscCmd = null;
+            if (s.recordHistory(cmd) && active == s) refresh();
           }
         } catch (_) {}
       }
@@ -977,6 +1060,13 @@ extension _Workspace on _Desk {
             return;
           }
         }
+      case 'history':
+        final items = m['items'];
+        if (items is List) {
+          s.mergeRemoteHistory(items.whereType<String>());
+        }
+        s.historyLoading = false;
+        s.historyLoaded = true;
       case 'ready':
         if (m['linked'] == false) s.link = 0;
         s.ready = true;
@@ -1004,11 +1094,31 @@ extension _Workspace on _Desk {
         s.timer?.cancel();
         s.ready = false;
         s.files = false;
+        s.historyLoading = false;
         s.reportColorScheme = false;
         s.ctrlMod.reset();
         s.altMod.reset();
     }
     refresh();
+  }
+
+  Future<void> refreshHistory(Session s) async {
+    if (!s.ready || s.historyLoading) return;
+    s.historyLoading = true;
+    refresh();
+    try {
+      final raw = await rpc(s, 'history');
+      if (!sessions.contains(s)) return;
+      if (raw is List) {
+        s.mergeRemoteHistory(raw.whereType<String>());
+      }
+      s.historyLoaded = true;
+    } catch (_) {
+      if (mounted && sessions.contains(s)) toast('无法读取服务器历史记录');
+    } finally {
+      s.historyLoading = false;
+      if (mounted && active == s) refresh();
+    }
   }
 
   String bytes(int n) => n < 1024
@@ -1037,7 +1147,10 @@ extension _Workspace on _Desk {
             path.contains(RegExp(r'[\x00-\x1f]'))) {
           s.notice = '终端未空闲，目录未联动';
         } else {
-          s.term.textInput("cd -- '${path.replaceAll("'", "'\\''")}'");
+          final cmd = "cd -- '${path.replaceAll("'", "'\\''")}'";
+          s.suppressedLocalCmd = cmd;
+          s.suppressedOscCmd = cmd;
+          s.term.textInput(cmd);
           s.term.keyInput(TerminalKey.enter);
         }
       }

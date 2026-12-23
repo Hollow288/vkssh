@@ -36,9 +36,17 @@ extension _Snippets on _Desk {
       trail.insert(0, f);
       id = f['parent'] ?? '';
     }
+    final histQuery = history ? (s!.historySearch ?? '').trim().toLowerCase() : '';
+    final histList = history
+        ? (histQuery.isEmpty
+              ? s!.history
+              : s!.history
+                    .where((cmd) => cmd.toLowerCase().contains(histQuery))
+                    .toList())
+        : const <String>[];
     final rows = history
         ? [
-            for (final (i, cmd) in s!.history.indexed)
+            for (final (i, cmd) in histList.indexed)
               <String, dynamic>{'cmd': cmd, 'name': '${i + 1}'},
           ]
         : items
@@ -96,8 +104,46 @@ extension _Snippets on _Desk {
           final narrow = box.maxWidth < 500;
           final pad = narrow ? 8.0 : 14.0;
           final small = box.maxWidth < 375;
+          final dense = !compact && MediaQuery.sizeOf(context).height <= 795;
           return Column(
             children: [
+              if (history && s!.historySearch != null)
+                Container(
+                  height: dense ? 36 : 40,
+                  padding: EdgeInsets.symmetric(horizontal: pad),
+                  decoration: BoxDecoration(color: paper, border: ruleBelow),
+                  child: Row(
+                    children: [
+                      ico(L.search, size: 15),
+                      gap,
+                      Expanded(
+                        child: TextFormField(
+                          key: ValueKey('history-search-${s.id}'),
+                          initialValue: s.historySearch,
+                          autofocus: true,
+                          onChanged: (v) {
+                            s.historySearch = v;
+                            refresh();
+                          },
+                          cursorColor: green,
+                          style: style(),
+                          decoration: InputDecoration(
+                            isCollapsed: true,
+                            hintText: '搜索历史记录',
+                            hintStyle: style(c: muted),
+                            border: InputBorder.none,
+                          ),
+                        ),
+                      ),
+                      space(8),
+                      txt(
+                        '${rows.length}/${s.history.length}',
+                        fs: 11.5,
+                        c: muted,
+                      ),
+                    ],
+                  ),
+                ),
               if (!history)
                 Container(
                   height: compact ? 45 : 41,
@@ -173,7 +219,11 @@ extension _Snippets on _Desk {
                           child: Center(
                             child: txt(
                               history
-                                  ? '暂无历史记录'
+                                  ? (s!.historyLoading
+                                        ? '正在读取历史记录…'
+                                        : histQuery.isNotEmpty
+                                        ? '未找到匹配的历史记录'
+                                        : '暂无历史记录')
                                   : s == null && query.isNotEmpty
                                   ? '无匹配项'
                                   : '当前文件夹为空',
@@ -216,9 +266,12 @@ extension _Snippets on _Desk {
                             c: history ? muted : ink,
                             fs: history ? 12 : 13,
                           );
+                          final displayCmd = history
+                              ? cmd.replaceAll(RegExp(r'[\r\n]+'), ' ')
+                              : cmd;
                           final code = Tooltip(
                             message: cmd,
-                            child: txt(cmd, face: font, fs: 12, c: green),
+                            child: txt(displayCmd, face: font, fs: 12, c: green),
                           );
                           return Ink(
                             decoration: BoxDecoration(border: ruleBelow),

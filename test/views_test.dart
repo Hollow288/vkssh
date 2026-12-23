@@ -12,6 +12,7 @@ import 'package:xterm/xterm.dart'
     show
         CellOffset,
         Terminal,
+        TerminalKey,
         TerminalMouseButton,
         TerminalMouseButtonState,
         TerminalView;
@@ -32,6 +33,8 @@ class Fixture extends Engine {
   final events = <String>[];
   final paths = <String>[];
   final previews = <String>[];
+  List<String> remoteHistory = [];
+  int historyRequests = 0;
   bool ftp = false;
   bool answered = false;
   int replies = 0;
@@ -77,6 +80,10 @@ class Fixture extends Engine {
         620000,
       ][count % 7];
       return 'cpu  ${100 + count * 100} 0 ${25 + count * 25} ${875 + count * 875} 0 0 0 0\n8388608 5354000\n104857600 34896609\n$up $down\nLinux 6.1.0-57-cloud-amd64 x86_64\n4\n${892800 + 3 * count}.5\n0.12 0.21 0.26\n 8.4 4572 nginx\n 2.8 6384 postgres\n 0.6 4802 sshd\n 0.2 22459 agent\n 0.1 0 rcu_preempt';
+    }
+    if (op == 'history') {
+      historyRequests++;
+      return [...remoteHistory];
     }
     if (op == 'preview') {
       previews.add(args['path']);
@@ -289,8 +296,195 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
   });
+  testWidgets(
+    'appearance settings scrolls themes independently while keeping preview and font pinned',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 560);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final engine = Fixture();
+      await tester.pumpWidget(
+        DeskApp(
+          engine: engine,
+          seed: {
+            'people': [blank('本地')],
+            'ui': <String, dynamic>{},
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final desk = tester.state(find.byType(Desk)) as dynamic;
+      desk.go(3);
+      await tester.pumpAndSettle();
+
+      final themeScroll = find.byKey(const ValueKey('appearance-theme-scroll'));
+      final title = find.byKey(const ValueKey('settings-title'));
+      final previewHeader = find.text('终端预览');
+      final fontHeader = find.text('终端字体');
+      final firstTheme = find.text(builtinThemes.first.name);
+
+      expect(themeScroll, findsOneWidget);
+      final titleBefore = tester.getTopLeft(title);
+      final previewBefore = tester.getTopLeft(previewHeader);
+      final fontBefore = tester.getTopLeft(fontHeader);
+      final firstThemeBefore = tester.getTopLeft(firstTheme);
+
+      await tester.drag(themeScroll, const Offset(0, -160));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getTopLeft(firstTheme).dy,
+        lessThan(firstThemeBefore.dy - 40),
+      );
+      expect(tester.getTopLeft(title), titleBefore);
+      expect(tester.getTopLeft(previewHeader), previewBefore);
+      expect(tester.getTopLeft(fontHeader), fontBefore);
+
+      await tester.tap(find.byTooltip('放大字号'));
+      await tester.pumpAndSettle();
+      expect(find.text('JetBrains Mono · 15 px'), findsOneWidget);
+
+      // Narrow screen falls back to single-column scrolling cleanly.
+      engine.desktop = false;
+      tester.view.physicalSize = const Size(390, 720);
+      await tester.pumpAndSettle();
+      expect(themeScroll, findsNothing);
+      expect(find.text('配色主题'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'command history merges remote history, live osc commands, dedup, search, refresh, and filters linked cd',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final engine = Fixture()
+        ..remoteHistory = ['git status', 'df -h', 'uname -a'];
+      final host = <String, dynamic>{
+        'id': 'h1',
+        'name': 'prod',
+        'ip': '10.0.0.1',
+        'port': 22,
+        'user': 'hollow',
+        'auth': '密码',
+        'secret': 'pw',
+      };
+      final profile = blank('本地')..['hosts'] = [host];
+      await tester.pumpWidget(
+        DeskApp(
+          engine: engine,
+          seed: {
+            'people': [profile],
+            'ui': <String, dynamic>{},
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final desk = tester.state(find.byType(Desk)) as dynamic;
+      await _doubleTapHost(
+        tester,
+        find.byKey(const ValueKey('record-h1')),
+        settle: false,
+      );
+      engine.event!({'event': 'ready', 'sid': engine.sid});
+      engine.event!({
+        'event': 'files',
+        'home': '/home/hollow',
+        'sid': engine.sid,
+      });
+      engine.event!({
+        'event': 'history',
+        'sid': engine.sid,
+        'items': ['git status', 'df -h', 'uname -a'],
+      });
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('历史记录'));
+      await tester.pumpAndSettle();
+      expect(find.text('git status'), findsOneWidget);
+      expect(find.text('df -h'), findsOneWidget);
+      expect(find.text('uname -a'), findsOneWidget);
+
+      // Simulate prompt ready and a locally typed command updating live.
+      engine.output(
+        '\x1b]777;desk;${base64Encode(utf8.encode("/home/hollow"))}\x07hollow@prod:~\$ \x1b]133;B\x07',
+      );
+      await tester.pump();
+      final Session s = desk.active as Session;
+      s.term.textInput('docker ps');
+      s.term.keyInput(TerminalKey.enter);
+      await tester.pump();
+      expect(s.history.first, 'docker ps');
+      expect(find.text('docker ps'), findsOneWidget);
+
+      // OSC 777;hist captures real completed/edited command and deduplicates existing entries.
+      engine.output(
+        '\x1b]777;hist;${base64Encode(utf8.encode("systemctl status nginx"))}\x07'
+        '\x1b]777;hist;${base64Encode(utf8.encode("df -h"))}\x07',
+      );
+      await tester.pump();
+      expect(s.history, [
+        'df -h',
+        'systemctl status nginx',
+        'docker ps',
+        'git status',
+        'uname -a',
+      ]);
+
+      // Linked directory cd is excluded from history (both local echo and OSC 777;hist).
+      engine.output('\x1b]133;B\x07');
+      await tester.pump();
+      await tester.tap(find.text('文件'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('config'));
+      await tester.pump();
+      const linkedCd = "cd -- '/home/hollow/config'";
+      engine.output('\x1b]777;hist;${base64Encode(utf8.encode(linkedCd))}\x07');
+      await tester.pump();
+      expect(s.history.contains(linkedCd), isFalse);
+
+      // Search filters history items cleanly.
+      await tester.tap(find.text('历史记录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('搜索历史'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(ValueKey('history-search-${s.id}')),
+        'nginx',
+      );
+      await tester.pump();
+      expect(find.text('systemctl status nginx'), findsOneWidget);
+      expect(find.text('git status'), findsNothing);
+      expect(find.text('1/5'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭搜索'));
+      await tester.pumpAndSettle();
+
+      // Manual refresh merges updated remote history while preserving session commands on top.
+      engine.remoteHistory = [
+        'tail -f /var/log/syslog',
+        'df -h',
+        'git status',
+      ];
+      await tester.tap(find.byTooltip('刷新历史'));
+      await tester.pumpAndSettle();
+      expect(engine.historyRequests, 1);
+      expect(s.history, [
+        'df -h',
+        'systemctl status nginx',
+        'docker ps',
+        'tail -f /var/log/syslog',
+        'git status',
+      ]);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.29', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.30', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
@@ -383,9 +577,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.29';
+    desk.updates.version = '0.5.30';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.29';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.30';
     desk.refresh();
     await tester.pump();
     final button = find.byKey(const ValueKey('update-notice'));
@@ -393,7 +587,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       of: button,
       matching: find.byIcon(L.circleArrowUp),
     );
-    final label = find.text('更新 v0.5.29');
+    final label = find.text('更新 v0.5.30');
     expect(button, findsOneWidget);
     expect(icon, findsOneWidget);
     expect(label, findsOneWidget);

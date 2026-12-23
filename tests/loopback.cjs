@@ -36,7 +36,13 @@ const server=new Server({hostKeys:[privateKey]},c=>{
      if(scenario==='plain'){probe.exit(1);probe.end();return;}
      probe.write('Linux\nID=ubuntu\nPRETTY_NAME="Ubuntu 24.04 LTS"\n');probe.exit(0);probe.end();return;
    }
-   if(meta.command==='cmd /c ver'){
+   if(meta.command.includes('VKSSH_HIST=')){
+     const probe=a();probe.on('error',()=>{});
+     if(scenario==='plain'){probe.write('VKSSH_HIST=none:full\n');probe.exit(0);probe.end();return;}
+     probe.write('VKSSH_HIST=bash:full\n#1700000001\ndf -h\n#1700000002\ngit status\n#1700000003\ndf -h\n');
+     probe.exit(0);probe.end();return;
+   }
+   if(meta.command==='cmd /c ver' || meta.command.includes('ConsoleHost_history.txt')){
      const probe=a();probe.on('error',()=>{});probe.exit(1);probe.end();return;
    }
    if(meta.command.startsWith("bash -c '") && meta.command.includes("__desk_pwd"))return shell(a);
