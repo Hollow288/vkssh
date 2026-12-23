@@ -1,7 +1,7 @@
 part of 'main.dart';
 
 extension _Snippets on _Desk {
-  void fillCommand(Session s, String text) {
+  void fillCommand(Session s, String text, {bool execute = false}) {
     if (!s.ready) {
       toast('终端尚未连接');
       return;
@@ -13,6 +13,9 @@ extension _Snippets on _Desk {
     }
     s.full = false;
     s.insert(text);
+    if (execute) {
+      s.term.keyInput(TerminalKey.enter);
+    }
     resumeInput(s, explicit: true);
     refresh();
   }
@@ -72,19 +75,19 @@ extension _Snippets on _Desk {
       refresh();
     }
 
-    Widget crumb(String label, String dest) => InkWell(
-      onTap: () => open(dest),
-      borderRadius: radius,
-      child: Padding(
+    Widget crumb(String label, String dest) {
+      final active = dest == current;
+      final content = Padding(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
-        child: txt(
-          label,
-          bold: dest == current,
-          c: dest == current ? ink : muted,
-          fs: 12.5,
-        ),
-      ),
-    );
+        child: txt(label, bold: active, c: active ? ink : muted, fs: 12.5),
+      );
+      if (active) return content;
+      return InkWell(
+        onTap: () => open(dest),
+        borderRadius: radius,
+        child: content,
+      );
+    }
     return Material(
       color: paper,
       child: LayoutBuilder(
@@ -291,9 +294,13 @@ extension _Snippets on _Desk {
                                         ),
                                       ),
                                       tool(
-                                        L.cornerDownLeft,
-                                        '填入终端',
-                                        use,
+                                        L.play,
+                                        '直接运行',
+                                        () => fillCommand(
+                                          s,
+                                          cmd,
+                                          execute: true,
+                                        ),
                                         sz: 15,
                                       ),
                                       space(4),

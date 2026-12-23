@@ -566,6 +566,7 @@ extension _Chrome on _Desk {
         ? '${s.host['user']}@${s.host['ip']}${s.host['port'] == 22 ? "" : ":${s.host['port']}"}'
         : '';
     return Container(
+      key: const ValueKey('status-bar'),
       height: 25,
       padding: const EdgeInsets.symmetric(horizontal: 17),
       decoration: BoxDecoration(
@@ -585,6 +586,20 @@ extension _Chrome on _Desk {
                 ),
                 space(13),
                 Flexible(child: label(connected ? address : p['name'])),
+                if (s == null &&
+                    (cloud.state.isNotEmpty || canRestoreCloud)) ...[
+                  space(14),
+                  rule(11),
+                  space(14),
+                  InkWell(
+                    onTap: () => go(4),
+                    child: txt(
+                      cloud.state.isNotEmpty ? cloud.state : '云端待重连',
+                      fs: 11.5,
+                      c: cloud.state.isNotEmpty ? green : warn,
+                    ),
+                  ),
+                ],
                 if (connected) ...[
                   space(13),
                   label(s.ftp ? 'SFTP' : 'SSH2'),
@@ -608,17 +623,6 @@ extension _Chrome on _Desk {
               ],
             ),
           ),
-          if (s == null && (cloud.state.isNotEmpty || canRestoreCloud)) ...[
-            InkWell(
-              onTap: () => go(4),
-              child: txt(
-                cloud.state.isNotEmpty ? cloud.state : '云端待重连',
-                fs: 11.5,
-                c: cloud.state.isNotEmpty ? green : warn,
-              ),
-            ),
-            space(14),
-          ],
           Flexible(
             child: Align(
               alignment: Alignment.centerRight,

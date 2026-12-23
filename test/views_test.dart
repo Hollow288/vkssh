@@ -195,7 +195,7 @@ void main() {
     expect(() => parsePalette(old), throwsFormatException);
   });
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.27', appVersion), greaterThan(0));
+    expect(compareReleaseVersions('v0.5.28', appVersion), greaterThan(0));
     expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
@@ -288,9 +288,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.27';
+    desk.updates.version = '0.5.28';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.27';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.28';
     desk.refresh();
     await tester.pump();
     final button = find.byKey(const ValueKey('update-notice'));
@@ -298,7 +298,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       of: button,
       matching: find.byIcon(L.circleArrowUp),
     );
-    final label = find.text('更新 v0.5.27');
+    final label = find.text('更新 v0.5.28');
     expect(button, findsOneWidget);
     expect(icon, findsOneWidget);
     expect(label, findsOneWidget);
@@ -314,6 +314,53 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     desk.refresh();
     await tester.pump();
     expect(find.text('下载中 65%'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('keeps home cloud sync status beside the profile name on the left', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      DeskApp(
+        engine: Fixture(),
+        seed: {
+          'people': [blank('云端 · hollow')],
+          'ui': <String, dynamic>{},
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final desk = tester.state(find.byType(Desk)) as dynamic;
+    desk.cloud.state = '已同步';
+    desk.refresh();
+    await tester.pump();
+
+    final bar = find.byKey(const ValueKey('status-bar'));
+    final profile = find.descendant(of: bar, matching: find.text('云端 · hollow'));
+    final syncLabel = find.descendant(of: bar, matching: find.text('已同步'));
+    final sessionCount = find.descendant(
+      of: bar,
+      matching: find.text('0 个 SSH 会话'),
+    );
+    expect(profile, findsOneWidget);
+    expect(syncLabel, findsOneWidget);
+    expect(sessionCount, findsOneWidget);
+
+    final barRect = tester.getRect(bar);
+    final profileRect = tester.getRect(profile);
+    final syncRect = tester.getRect(syncLabel);
+    final countRect = tester.getRect(sessionCount);
+    expect(syncRect.left, greaterThan(profileRect.right));
+    expect(syncRect.left - profileRect.right, lessThan(45));
+    expect(syncRect.right, lessThan(barRect.center.dx));
+    expect(countRect.left, greaterThan(barRect.center.dx));
+
+    await tester.tap(syncLabel);
+    await tester.pumpAndSettle();
+    expect(desk.page, 4);
     await tester.pumpWidget(const SizedBox());
   });
   test('WindowsTextInputMessenger patches missing viewId and marked text rect', () async {
@@ -1155,7 +1202,28 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     expect(ts.fontFamily, 'JetBrains Mono');
     expect(ts.toTextStyle().fontWeight?.value, 450);
     expect(ts.toTextStyle(bold: true).fontWeight?.value, 650);
+    expect(
+      find.ancestor(
+        of: find.text('全部指令'),
+        matching: find.byType(InkWell),
+      ),
+      findsNothing,
+    );
     await tap(find.text('系统检查'));
+    expect(
+      find.ancestor(
+        of: find.text('全部指令'),
+        matching: find.byType(InkWell),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(
+        of: find.text('系统检查'),
+        matching: find.byType(InkWell),
+      ),
+      findsNothing,
+    );
     await tap(find.text('新建文件夹'));
     await tester.enterText(find.byType(TextFormField).last, '二级目录');
     await tap(find.text('保存'));
@@ -1166,10 +1234,21 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     await tester.enterText(fields.at(1), '测试命令');
     await tester.enterText(fields.last, 'echo desk');
     await tap(find.text('保存'));
-    await tap(find.byTooltip('填入终端'));
-    expect(engine.writes.last, 'echo desk');
-    await key(LogicalKeyboardKey.enter);
-    expect(engine.writes.last, '\r');
+    expect(find.byTooltip('填入终端'), findsNothing);
+    engine.writes.clear();
+    await tap(find.text('测试命令'));
+    expect(engine.writes, ['echo desk']);
+    engine.writes.clear();
+    await tap(find.byTooltip('直接运行'));
+    expect(engine.writes, ['echo desk', '\r']);
+    await tap(find.text('全部指令'));
+    expect(
+      find.ancestor(
+        of: find.text('全部指令'),
+        matching: find.byType(InkWell),
+      ),
+      findsNothing,
+    );
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets(
