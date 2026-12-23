@@ -6,6 +6,11 @@ on:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: 'Also build macOS Universal (DMG)'
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -261,6 +266,13 @@ jobs:
 
   macos:
     name: macOS Universal (DMG)
+    if: >-
+      (github.event_name == 'push' &&
+       github.ref_type == 'tag' &&
+       startsWith(github.ref_name, 'v') &&
+       !startsWith(github.ref_name, 'v0.') &&
+       endsWith(github.ref_name, '.0.0')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.build_macos)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -341,7 +353,13 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [windows, android, macos]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      needs.windows.result == 'success' &&
+      needs.android.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -356,16 +374,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          MACOS_RESULT: ${{ needs.macos.result }}
         run: |
           set -euo pipefail
           cd release
           version="${TAG#v}"
           sums="vkssh-${version}-SHA256.txt"
-          cat SHA256-windows.txt SHA256-android.txt SHA256-macos.txt | sort -k2 > "$sums"
-          rm -f SHA256-windows.txt SHA256-android.txt SHA256-macos.txt
+          sha_files=(SHA256-windows.txt SHA256-android.txt)
+          files=(vkssh-Windows-x64-*.zip vkssh-Windows-x64-*.msi vkssh-Android-arm64-*.apk)
+          if [ "$MACOS_RESULT" = "success" ]; then
+            sha_files+=(SHA256-macos.txt)
+            files+=(vkssh-macOS-universal-*.dmg)
+          fi
+          cat "${sha_files[@]}" | sort -k2 > "$sums"
+          rm -f "${sha_files[@]}"
           sha256sum --check "$sums"
-
-          files=(vkssh-Windows-x64-*.zip vkssh-Windows-x64-*.msi vkssh-Android-arm64-*.apk vkssh-macOS-universal-*.dmg "$sums")
+          files+=("$sums")
           prerelease_flag=()
           if [[ "$TAG" == *-* ]]; then
             prerelease_flag=(--prerelease)
