@@ -28,6 +28,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:xterm/xterm.dart';
 import 'package:path/path.dart' as paths;
 import 'engine.dart';
+import 'system_proxy.dart';
 
 part 'library.dart';
 part 'snippets.dart';
@@ -242,6 +243,9 @@ class _HoverValue<T> implements WidgetStateProperty<T> {
 
 void main() {
   DeskBinding.ensureInitialized();
+  if (Platform.isWindows) {
+    HttpOverrides.global = SystemProxyHttpOverrides();
+  }
   runApp(const DeskApp());
 }
 

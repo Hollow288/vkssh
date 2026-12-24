@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.6.0';
+const appVersion = '0.6.1';
 const releaseRepository = 'Hollow288/vkssh';
 
 class UpdateState {
@@ -59,7 +59,8 @@ extension _Update on _Desk {
   Future<void> checkForUpdates({bool manual = false}) async {
     if (updates.checking || updates.downloading || updates.installing) return;
     final epoch = ++updates.generation;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
     updates.client = client;
     updates.checking = true;
     try {
@@ -75,13 +76,13 @@ extension _Update on _Desk {
       );
       request.headers.set(HttpHeaders.userAgentHeader, 'vkssh/$appVersion');
       final response = await request.close().timeout(
-        const Duration(seconds: 8),
+        const Duration(seconds: 12),
       );
       if (response.statusCode != 200) {
         throw 'GitHub 返回 ${response.statusCode}';
       }
       final bytes = BytesBuilder();
-      await for (final chunk in response.timeout(const Duration(seconds: 8))) {
+      await for (final chunk in response.timeout(const Duration(seconds: 12))) {
         bytes.add(chunk);
         if (bytes.length > 256000) throw '版本信息过大';
       }
@@ -180,7 +181,8 @@ extension _Update on _Desk {
     );
     final file = File(paths.join(temp.path, name));
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
+      ..connectionTimeout = const Duration(seconds: 15);
+    updates.client = client;
     updates.downloading = true;
     updates.progress = null;
     refresh();
@@ -189,7 +191,7 @@ extension _Update on _Desk {
       request.headers.set(HttpHeaders.acceptHeader, 'application/octet-stream');
       request.headers.set(HttpHeaders.userAgentHeader, 'vkssh/$appVersion');
       final response = await request.close().timeout(
-        const Duration(seconds: 20),
+        const Duration(seconds: 30),
       );
       if (response.statusCode != 200) {
         throw '下载失败 · HTTP ${response.statusCode}';
@@ -232,6 +234,9 @@ extension _Update on _Desk {
       if (mounted) toast('自动更新失败 · $e');
     } finally {
       client.close(force: true);
+      if (identical(updates.client, client)) {
+        updates.client = null;
+      }
     }
   }
 
