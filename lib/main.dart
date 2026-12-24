@@ -245,9 +245,14 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   List get people => data['people'];
   J get selectedProfile => people[data['user'] ?? 0];
   // A remembered cloud profile stays locked until this login is verified.
-  J get p => !cloud.online && data['localUser'] != null
-      ? people[data['localUser']]
-      : selectedProfile;
+  J get p {
+    if (cloud.online && cloud.temporary && cloud.temporaryProfile != null) {
+      return cloud.temporaryProfile!;
+    }
+    return !cloud.online && data['localUser'] != null
+        ? people[data['localUser']]
+        : selectedProfile;
+  }
   J get ui => data['ui'];
   String get themeId {
     final id = ui['theme'] as String? ?? 'dark';
@@ -414,12 +419,13 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
     );
   }
 
-  void save({bool config = false}) {
+  void save({bool config = false, bool profileOnly = false}) {
     if (config) {
       p['sync']['dirty'] = true;
       queueSync();
     }
-    if (widget.seed == null) {
+    if (widget.seed == null &&
+        !((config || profileOnly) && cloud.online && cloud.temporary)) {
       core.request('save', {'data': data}).catchError((Object e) {
         toast('写入本地失败 · $e');
       });
@@ -622,9 +628,13 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   Future<bool> prepareExit() async {
     if (exiting) return false;
     exiting = true;
+    final wasTemporary = cloud.temporary;
     clearSessions();
     cloud.reset();
     refresh();
+    if (wasTemporary) {
+      await core.clearStaging();
+    }
     if (widget.seed == null) {
       try {
         await core.request('save', {'data': data});

@@ -66,13 +66,19 @@ async fn router(mut rx: Rx) {
                 db = None;
                 reply(&m, Ok(Value::Bool(true)));
             }
-            "open" | "save" => {
+            "open" | "save" | "purge" => {
                 let result = (|| -> Result<Value> {
                     if op == "open" {
                         let vault = vault::Vault::open(&m)?;
                         let v = vault.load()?;
                         db = Some(vault);
                         return Ok(v);
+                    }
+                    if op == "purge" {
+                        return db
+                            .as_mut()
+                            .ok_or_else(|| anyhow!("配置库未解锁"))?
+                            .purge(&m["data"]);
                     }
                     db.as_ref()
                         .ok_or_else(|| anyhow!("配置库未解锁"))?

@@ -520,7 +520,9 @@ extension _Chrome on _Desk {
                         child: btn(
                           L.userRound,
                           cloud.online && cloud.account.isNotEmpty
-                              ? cloud.account
+                              ? (cloud.temporary
+                                    ? '临时 · ${cloud.account}'
+                                    : cloud.account)
                               : canRestoreCloud
                               ? (cloud.busy ? '恢复登录中' : '云端待重连')
                               : p['name'],

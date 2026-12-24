@@ -1015,7 +1015,7 @@ extension _Workspace on _Desk {
         if (!sessions.contains(s)) return;
         if (ok) {
           p['known'][m['endpoint']] = m['fp'];
-          save();
+          save(profileOnly: true);
         }
         tx(s, 'trust', {'ok': ok});
       case 'sudoPrompt':

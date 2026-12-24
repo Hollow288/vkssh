@@ -180,6 +180,8 @@ class SyncFixture {
   // Revoke the fixture's device through the same admin API as the console.
   Future<void> revokeDevice() async {
     await tester.runAsync(() async {
+      final wasOffline = network.offline;
+      network.offline = false;
       final client = HttpClient();
       try {
         final api = Uri.parse('$url/api/v1/');
@@ -215,6 +217,7 @@ class SyncFixture {
         expect(result.statusCode, 200);
       } finally {
         client.close(force: true);
+        network.offline = wasOffline;
       }
     });
   }
@@ -261,6 +264,7 @@ class SyncFixture {
     String account = 'demo',
     String? key,
     String? pass,
+    bool temporary = false,
   }) async {
     final fields = find.byType(TextFormField);
     for (final (index, value) in [
@@ -271,15 +275,35 @@ class SyncFixture {
     ].indexed) {
       await tester.enterText(fields.at(index), value);
     }
-    await tap(find.text('登录并同步'));
+    await tap(find.text(temporary ? '临时登录' : '登录并同步'));
     await waitForIdle();
   }
 
-  void checkCloud(int rev, {String account = 'demo'}) {
+  void checkCloud(int rev, {String account = 'demo', bool temporary = false}) {
     expect(cloud.online, isTrue, reason: cloud.error);
+    expect(cloud.temporary, temporary);
     expect(current['sync']['rev'], rev);
     expect(current['sync']['dirty'], isFalse);
-    expect(find.widgetWithText(TextButton, account), findsOneWidget);
+    expect(
+      find.widgetWithText(TextButton, temporary ? '临时 · $account' : account),
+      findsOneWidget,
+    );
+  }
+
+  Future<void> waitUntil(
+    bool Function() predicate, {
+    String reason = 'condition not met',
+    int maxTicks = 250,
+  }) async {
+    for (var i = 0; i < maxTicks; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump(const Duration(milliseconds: 32));
+      if (desk.failure != null) fail(desk.failure);
+      if (predicate()) return;
+    }
+    fail('Timed out waiting for $reason: ${cloud.state} ${cloud.error}');
   }
 
   Future<void> hosts(String name, String absent) async {
@@ -512,29 +536,166 @@ void main() {
     await f.hosts('host-B', 'unpublished');
   });
 
-  scenario('Revocation during push hides pending data and clears credentials', (
+  scenario('Revocation immediately signs out online device and purges disk', (
     f,
   ) async {
     await f.accounts();
     await f.login();
     f.checkCloud(1);
+    final dpapiFile = File('${f.dir.path}/local/vault.dpapi');
+    final beforeDpapi = dpapiFile.readAsBytesSync();
+    await f.waitUntil(() => f.cloud.watching, reason: 'SSE watch active');
     await f.revokeDevice();
-    await f.renameHost('not-synced');
-    expect(f.cloud.online, isFalse);
+    await f.waitUntil(
+      () => !f.cloud.online && f.desk.core.requests.isEmpty,
+      reason: 'live revocation logout',
+    );
     expect(f.cloud.error, '账户或访问令牌无效');
-    await f.hosts('host-A', 'not-synced');
-    await f.close();
-    final stored = await f.readDisk();
-    expect(jsonEncode(stored), isNot(contains(f.token)));
-    expect(jsonEncode(stored), isNot(contains(f.phrase)));
-    await f.open();
-    await f.accounts();
-    await f.tap(find.text('退出登录'));
-    await f.tap(find.text('确认'));
-    await f.waitForIdle();
+    expect(f.cloud.token, isEmpty);
+    expect(f.cloud.phrase, isEmpty);
+    await f.hosts('host-A', 'host-B');
+    expect(dpapiFile.readAsBytesSync(), isNot(beforeDpapi));
     await f.close(prepare: false);
     expect(await f.readDisk(), f.local);
   });
+
+  scenario('Revocation during push discards pending edits and purges disk', (
+    f,
+  ) async {
+    await f.accounts();
+    await f.login();
+    f.checkCloud(1);
+    f.network.offline = true;
+    f.cloud.watchClient?.close(force: true);
+    await f.renameHost('not-synced');
+    expect(f.current['sync']['dirty'], isTrue);
+    await f.revokeDevice();
+    f.network.offline = false;
+    await f.accounts();
+    await f.tap(find.text('重试'));
+    await f.waitUntil(
+      () => !f.cloud.online && f.desk.core.requests.isEmpty,
+      reason: 'revoked push purge',
+    );
+    expect(f.cloud.error, '账户或访问令牌无效');
+    await f.hosts('host-A', 'not-synced');
+    await f.close(prepare: false);
+    final stored = await f.readDisk();
+    expect(stored, f.local);
+    expect(jsonEncode(stored), isNot(contains('not-synced')));
+    expect(jsonEncode(stored), isNot(contains(f.token)));
+    expect(jsonEncode(stored), isNot(contains(f.phrase)));
+  });
+
+  scenario('Normal logout rotates key, purges disk, and keeps transfer files', (
+    f,
+  ) async {
+    final staging = Directory('${f.dir.path}/local/transfer')
+      ..createSync(recursive: true);
+    final kept = File('${staging.path}/keep-me.txt')..writeAsStringSync('keep');
+    await f.accounts();
+    await f.login();
+    f.checkCloud(1);
+    final dpapiFile = File('${f.dir.path}/local/vault.dpapi');
+    final beforeDpapi = dpapiFile.readAsBytesSync();
+    await f.tap(find.text('退出登录'));
+    await f.waitForIdle();
+    expect(f.cloud.online, isFalse);
+    expect(kept.existsSync(), isTrue);
+    expect(dpapiFile.readAsBytesSync(), isNot(beforeDpapi));
+    await f.close(prepare: false);
+    expect(await f.readDisk(), f.local);
+  });
+
+  scenario(
+    'Temporary login stays memory-only and clears transfer staging on logout',
+    (f) async {
+      final staging = Directory('${f.dir.path}/local/transfer')
+        ..createSync(recursive: true);
+      final tempFile = File('${staging.path}/secret.txt')
+        ..writeAsStringSync('secret');
+      final nested = Directory('${staging.path}/sub')..createSync();
+      File('${nested.path}/nested.txt').writeAsStringSync('nested');
+
+      await f.accounts();
+      await f.login(temporary: true);
+      f.checkCloud(1, temporary: true);
+      await f.renameHost('temp-renamed');
+      f.checkCloud(2, temporary: true);
+
+      // Even while logged in, temporary mode never persists cloud data to disk.
+      final diskDuring = await f.readDisk();
+      expect(diskDuring, f.local);
+      expect(jsonEncode(diskDuring), isNot(contains('temp-renamed')));
+      expect(jsonEncode(diskDuring), isNot(contains(f.token)));
+      expect(jsonEncode(diskDuring), isNot(contains(f.phrase)));
+
+      await f.tap(find.widgetWithText(TextButton, '临时 · demo'));
+      await f.tap(find.text('退出登录'));
+      await f.waitForIdle();
+      expect(f.cloud.online, isFalse);
+      expect(f.cloud.temporary, isFalse);
+      expect(tempFile.existsSync(), isFalse);
+      expect(nested.existsSync(), isFalse);
+      await f.hosts('host-A', 'temp-renamed');
+      await f.close(prepare: false);
+      expect(await f.readDisk(), f.local);
+    },
+  );
+
+  scenario(
+    'Temporary login auto-exits and clears transfer staging on live revocation',
+    (f) async {
+      final staging = Directory('${f.dir.path}/local/transfer')
+        ..createSync(recursive: true);
+      final tempFile = File('${staging.path}/download.bin')
+        ..writeAsStringSync('payload');
+
+      await f.accounts();
+      await f.login(temporary: true);
+      f.checkCloud(1, temporary: true);
+      await f.waitUntil(() => f.cloud.watching, reason: 'SSE watch active');
+      await f.revokeDevice();
+      await f.waitUntil(
+        () => !f.cloud.online && !tempFile.existsSync(),
+        reason: 'temporary live revocation cleanup',
+      );
+      expect(f.cloud.error, '账户或访问令牌无效');
+      expect(f.cloud.temporary, isFalse);
+      expect(tempFile.existsSync(), isFalse);
+      await f.hosts('host-A', 'host-B');
+      await f.close(prepare: false);
+      expect(await f.readDisk(), f.local);
+    },
+  );
+
+  scenario(
+    'Temporary login auto-exits and clears staging when offline timeout expires',
+    (f) async {
+      final staging = Directory('${f.dir.path}/local/transfer')
+        ..createSync(recursive: true);
+      final tempFile = File('${staging.path}/offline.txt')
+        ..writeAsStringSync('offline');
+
+      await f.accounts();
+      f.cloud.tempOfflineTimeout = const Duration(milliseconds: 350);
+      await f.login(temporary: true);
+      f.checkCloud(1, temporary: true);
+      await f.waitUntil(() => f.cloud.watching, reason: 'SSE watch active');
+
+      f.network.offline = true;
+      f.cloud.watchClient?.close(force: true);
+      await f.waitUntil(
+        () => !f.cloud.online && !tempFile.existsSync(),
+        reason: 'temporary offline timeout logout',
+      );
+      expect(f.cloud.error, contains('临时会话已自动退出'));
+      expect(tempFile.existsSync(), isFalse);
+      await f.hosts('host-A', 'host-B');
+      await f.close(prepare: false);
+      expect(await f.readDisk(), f.local);
+    },
+  );
 
   scenario('Cancelled logout preserves offline edits for retry after restart', (
     f,

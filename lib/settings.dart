@@ -170,7 +170,7 @@ extension _Settings on _Desk {
                         trailing: btn(L.trash2, '移除指纹', () async {
                           if (await confirm('移除指纹', '下次连接必须重新核验该主机。')) {
                             p['known'].remove(entry.key);
-                            save();
+                            save(profileOnly: true);
                           }
                         }),
                       ),
@@ -559,13 +559,25 @@ extension _Settings on _Desk {
   }
 
   Future<void> leaveCloud() async {
+    final epoch = cloud.generation;
     final owner = selectedProfile;
+    final temp = cloud.temporary;
     if (hasPendingCloudChanges &&
-        !await confirm('退出登录', '未同步的云端修改将从这台设备删除，继续吗？')) {
+        !await confirm(
+          '退出登录',
+          temp ? '未同步的云端修改将直接丢弃，继续吗？' : '未同步的云端修改将从这台设备删除，继续吗？',
+        )) {
       return;
     }
-    if (mounted && identical(selectedProfile, owner)) {
-      discardCloudProfiles();
+    if (!mounted) return;
+    if (temp) {
+      if (cloud.temporary && cloud.generation == epoch) {
+        await clearCloudSession(purgeDisk: false);
+      }
+      return;
+    }
+    if (identical(selectedProfile, owner) && hasCloudProfile) {
+      await clearCloudSession(purgeDisk: true);
     }
   }
 
@@ -598,18 +610,37 @@ extension _Settings on _Desk {
             field(a, 'account', '账户'),
             field(a, 'token', '访问令牌', secret: true),
             field(a, 'phrase', '加密口令', hint: '至少 12 个字符', secret: true),
-            btn(
-              L.logIn,
-              '登录并同步',
-              cloud.busy ? null : () => loginCloud(a),
-              text: true,
-              primary: true,
-              h: 39,
+            pair(
+              btn(
+                L.logIn,
+                '登录并同步',
+                cloud.busy ? null : () => loginCloud(a),
+                text: true,
+                primary: true,
+                h: 39,
+              ),
+              btn(
+                L.shield,
+                '临时登录',
+                cloud.busy ? null : () => loginCloud(a, temporary: true),
+                text: true,
+                fill: surface,
+                h: 39,
+              ),
+              ratio: 10,
+            ),
+            const SizedBox(height: 10),
+            txt(
+              '临时登录仅在内存中保存数据，关闭软件、退出登录或令牌被撤销时自动清空，并清理本机暂存文件。',
+              c: muted,
+              fs: 12,
+              lines: 3,
             ),
           ] else ...[
             for (final pair in [
               ('服务地址', cloud.url),
               ('账户', cloud.account),
+              if (cloud.temporary) ('登录模式', '临时会话（不保存本机）'),
               ('云端版本', '${p['sync']['rev'] ?? 0}'),
               ('加密方式', 'AES-256-GCM'),
               ('上次同步', p['sync']['at'] ?? '—'),

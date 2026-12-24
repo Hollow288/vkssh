@@ -1,29 +1,45 @@
 part of 'main.dart';
 
 class SyncState {
-  int generation = 0, seq = 0, restoreAttempts = 0;
-  bool busy = false, online = false;
+  int generation = 0, seq = 0, restoreAttempts = 0, watchFailures = 0;
+  bool busy = false,
+      online = false,
+      temporary = false,
+      pollFallback = false,
+      watching = false;
   String state = '',
       error = '',
       token = '',
       phrase = '',
       url = '',
       account = '';
-  J? conflict;
-  HttpClient? client;
-  Timer? timer, restoreTimer;
+  J? conflict, temporaryProfile;
+  HttpClient? client, watchClient;
+  Timer? timer, restoreTimer, watchTimer, watchTimeoutTimer, offlineTimer;
+  Duration pollInterval = const Duration(seconds: 20);
+  Duration tempOfflineTimeout = const Duration(minutes: 3);
   void reset() {
     generation++;
     client?.close(force: true);
     client = null;
+    watchClient?.close(force: true);
+    watchClient = null;
     timer?.cancel();
     timer = null;
     restoreTimer?.cancel();
     restoreTimer = null;
+    watchTimer?.cancel();
+    watchTimer = null;
+    watchTimeoutTimer?.cancel();
+    watchTimeoutTimer = null;
+    offlineTimer?.cancel();
+    offlineTimer = null;
     token = phrase = url = account = error = state = '';
     conflict = null;
-    busy = online = false;
+    temporaryProfile = null;
+    busy = online = temporary = pollFallback = watching = false;
     seq = 0;
+    watchFailures = 0;
   }
 }
 
@@ -141,19 +157,24 @@ extension _Cloud on _Desk {
   }
 
   void mark(int rev, bool dirty) {
-    p['sync'] = <String, dynamic>{
+    final sync = <String, dynamic>{
       'url': cloud.url,
       'account': cloud.account,
-      'token': cloud.token,
-      'phrase': cloud.phrase,
+      if (!cloud.temporary) 'token': cloud.token,
+      if (!cloud.temporary) 'phrase': cloud.phrase,
       'rev': rev,
       'dirty': dirty,
       'at': DateTime.now().toLocal().toString().substring(0, 19),
     };
+    p['sync'] = sync;
     cloud.state = dirty ? '待同步' : '已同步';
     cloud.error = '';
     cloud.conflict = null;
-    save();
+    if (cloud.temporary) {
+      refresh();
+    } else {
+      save();
+    }
   }
 
   void paused(J remote) {
@@ -206,12 +227,14 @@ extension _Cloud on _Desk {
     data['localUser'] = local;
   }
 
-  bool get hasCloudProfile => data['localUser'] != null;
-  bool get hasPendingCloudChanges => people.any(
-    (profile) => isCloudProfile(profile) && profile['sync']['dirty'] == true,
-  );
+  bool get hasCloudProfile => cloud.temporary || data['localUser'] != null;
+  bool get hasPendingCloudChanges =>
+      (cloud.temporary && cloud.temporaryProfile?['sync']?['dirty'] == true) ||
+      people.any(
+        (profile) => isCloudProfile(profile) && profile['sync']['dirty'] == true,
+      );
   bool get canRestoreCloud {
-    if (!hasCloudProfile) return false;
+    if (cloud.temporary || data['localUser'] == null) return false;
     final sync = selectedProfile['sync'];
     return [
       'url',
@@ -221,19 +244,271 @@ extension _Cloud on _Desk {
     ].every((key) => sync[key] is String && sync[key].isNotEmpty);
   }
 
-  void discardCloudProfiles() {
-    final local = people[data['localUser']];
-    final kept = <J>[
-      for (final profile in people)
-        if (!isCloudProfile(profile)) profile,
-    ];
+  Future<void> clearCloudSession({
+    required bool purgeDisk,
+    int? expectedEpoch,
+    String? error,
+    String? notice,
+  }) async {
+    if (expectedEpoch != null && expectedEpoch != cloud.generation) return;
+    final wasTemporary = cloud.temporary;
+    final hadStoredCloud = data['localUser'] != null ||
+        people.any((profile) => isCloudProfile(profile));
     clearSessions();
     cloud.reset();
-    data['people'] = kept;
-    data['user'] = kept.indexOf(local);
-    data.remove('localUser');
+    final cleanupEpoch = cloud.generation;
+    cloud.busy = true;
+    if (!wasTemporary && hadStoredCloud) {
+      final localIndex = data['localUser'];
+      final local = (localIndex is int &&
+              localIndex >= 0 &&
+              localIndex < people.length &&
+              !isCloudProfile(people[localIndex]))
+          ? people[localIndex]
+          : people.cast<J>().where((profile) => !isCloudProfile(profile)).firstOrNull ??
+              blank('本地');
+      final kept = <J>[
+        for (final profile in people)
+          if (!isCloudProfile(profile)) profile,
+      ];
+      if (!kept.contains(local)) kept.add(local);
+      data['people'] = kept;
+      data['user'] = kept.indexOf(local);
+      data.remove('localUser');
+    }
     go(4);
-    save();
+    if (error != null) cloud.error = error;
+    refresh();
+    try {
+      if (wasTemporary) {
+        await core.clearStaging();
+      } else if (purgeDisk && hadStoredCloud && widget.seed == null) {
+        try {
+          await core.request('purge', {'data': data});
+        } catch (e) {
+          toast('安全清理本地配置失败 · $e');
+        }
+      }
+      if (notice != null) toast(notice);
+    } finally {
+      if (cloud.generation == cleanupEpoch) {
+        cloud.busy = false;
+        refresh();
+      }
+    }
+  }
+
+  void startCloudWatch() {
+    if (!cloud.online || widget.seed != null) return;
+    final epoch = cloud.generation;
+    cloud.watchTimer?.cancel();
+    cloud.watchTimer = null;
+    cloud.offlineTimer?.cancel();
+    cloud.offlineTimer = null;
+    cloud.pollFallback = false;
+    cloud.watchFailures = 0;
+    unawaited(watchCloudLoop(epoch));
+  }
+
+  void onWatchHealthy(int epoch) {
+    if (epoch != cloud.generation || !cloud.online) return;
+    cloud.watchFailures = 0;
+    cloud.offlineTimer?.cancel();
+    cloud.offlineTimer = null;
+  }
+
+  void onWatchOffline(int epoch) {
+    if (epoch != cloud.generation || !cloud.online) return;
+    cloud.watchFailures++;
+    if (cloud.temporary && cloud.offlineTimer == null) {
+      cloud.offlineTimer = Timer(cloud.tempOfflineTimeout, () {
+        cloud.offlineTimer = null;
+        if (!mounted || epoch != cloud.generation || !cloud.online || !cloud.temporary) {
+          return;
+        }
+        unawaited(
+          clearCloudSession(
+            purgeDisk: false,
+            expectedEpoch: epoch,
+            error: '连接同步服务超时，临时会话已自动退出并清除',
+            notice: '连接同步服务超时，临时会话已自动退出并清除',
+          ),
+        );
+      });
+    }
+  }
+
+  void scheduleCloudWatch(int epoch, {Duration? delay}) {
+    if (!mounted || epoch != cloud.generation || !cloud.online) return;
+    cloud.watchTimer?.cancel();
+    final Duration wait;
+    if (delay != null) {
+      wait = delay;
+    } else if (cloud.pollFallback) {
+      wait = cloud.pollInterval;
+    } else {
+      const delays = [2, 5, 10, 15];
+      final index = math.min(
+        math.max(0, cloud.watchFailures - 1),
+        delays.length - 1,
+      );
+      wait = Duration(seconds: delays[index]);
+    }
+    cloud.watchTimer = Timer(wait, () {
+      cloud.watchTimer = null;
+      if (!mounted || epoch != cloud.generation || !cloud.online) return;
+      unawaited(watchCloudLoop(epoch));
+    });
+  }
+
+  Future<void> handleCloudRevoked(int epoch) async {
+    if (!mounted || epoch != cloud.generation) return;
+    await clearCloudSession(
+      purgeDisk: true,
+      expectedEpoch: epoch,
+      error: '账户或访问令牌无效',
+      notice: '当前设备授权已撤销，已清除本机云端数据',
+    );
+  }
+
+  void armWatchTimeout(HttpClient client, int epoch, Duration duration) {
+    cloud.watchTimeoutTimer?.cancel();
+    if (!mounted || epoch != cloud.generation || !cloud.online) {
+      cloud.watchTimeoutTimer = null;
+      return;
+    }
+    cloud.watchTimeoutTimer = Timer(duration, () {
+      cloud.watchTimeoutTimer = null;
+      if (epoch == cloud.generation) {
+        client.close(force: true);
+      }
+    });
+  }
+
+  Future<void> watchCloudLoop(int epoch) async {
+    if (!mounted || epoch != cloud.generation || !cloud.online || cloud.watching) {
+      return;
+    }
+    cloud.watching = true;
+    HttpClient? client;
+    try {
+      client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+      cloud.watchClient?.close(force: true);
+      cloud.watchClient = client;
+
+      if (cloud.pollFallback) {
+        final ok = await probeCloudToken(client, epoch);
+        if (epoch != cloud.generation || !cloud.online) return;
+        if (ok) {
+          onWatchHealthy(epoch);
+        } else {
+          onWatchOffline(epoch);
+        }
+        scheduleCloudWatch(epoch);
+        return;
+      }
+
+      armWatchTimeout(client, epoch, const Duration(seconds: 15));
+      final uri = Uri.parse('${cloud.url}/vault/${cloud.account}/events');
+      final req = await client.getUrl(uri);
+      if (epoch != cloud.generation || !cloud.online) return;
+      req.followRedirects = false;
+      req.headers.set('Authorization', 'Bearer ${cloud.token}');
+      req.headers.set('Accept', 'text/event-stream');
+      req.headers.set('Cache-Control', 'no-cache');
+      req.headers.set('Accept-Encoding', 'identity');
+      final res = await req.close();
+      if (epoch != cloud.generation || !cloud.online) return;
+
+      if (res.statusCode == 401) {
+        await res.drain<void>();
+        await handleCloudRevoked(epoch);
+        return;
+      }
+      if (res.statusCode == 404 || res.statusCode == 405) {
+        await res.drain<void>();
+        cloud.pollFallback = true;
+        onWatchHealthy(epoch);
+        scheduleCloudWatch(epoch);
+        return;
+      }
+      if (res.statusCode != 200) {
+        await res.drain<void>();
+        onWatchOffline(epoch);
+        scheduleCloudWatch(epoch);
+        return;
+      }
+
+      onWatchHealthy(epoch);
+      armWatchTimeout(client, epoch, const Duration(seconds: 70));
+      var currentEvent = '';
+      final lines = res.transform(utf8.decoder).transform(const LineSplitter());
+      await for (final line in lines) {
+        if (epoch != cloud.generation || !cloud.online) return;
+        armWatchTimeout(client, epoch, const Duration(seconds: 70));
+        if (line.isEmpty) {
+          if (currentEvent == 'revoked') {
+            await handleCloudRevoked(epoch);
+            return;
+          }
+          if (currentEvent == 'ready') {
+            onWatchHealthy(epoch);
+          }
+          currentEvent = '';
+        } else if (line.startsWith(':')) {
+          onWatchHealthy(epoch);
+        } else if (line.startsWith('event:')) {
+          currentEvent = line.substring(6).trim();
+        }
+      }
+      if (epoch != cloud.generation || !cloud.online) return;
+      if (currentEvent == 'revoked') {
+        await handleCloudRevoked(epoch);
+        return;
+      }
+      onWatchOffline(epoch);
+      scheduleCloudWatch(epoch);
+    } catch (_) {
+      if (epoch != cloud.generation || !cloud.online) return;
+      onWatchOffline(epoch);
+      scheduleCloudWatch(epoch);
+    } finally {
+      if (identical(cloud.watchClient, client)) {
+        cloud.watchClient = null;
+      }
+      if (epoch == cloud.generation) {
+        cloud.watchTimeoutTimer?.cancel();
+        cloud.watchTimeoutTimer = null;
+        cloud.watching = false;
+      }
+      client?.close(force: true);
+    }
+  }
+
+  Future<bool> probeCloudToken(HttpClient client, int epoch) async {
+    final uri = Uri.parse('${cloud.url}/vault/${cloud.account}');
+    Future<HttpClientResponse> send(String method) async {
+      armWatchTimeout(client, epoch, const Duration(seconds: 15));
+      final req = await client.openUrl(method, uri);
+      req.followRedirects = false;
+      req.headers.set('Authorization', 'Bearer ${cloud.token}');
+      return req.close();
+    }
+
+    var res = await send('HEAD');
+    if (res.statusCode == 405) {
+      await res.drain<void>();
+      if (epoch != cloud.generation || !cloud.online) return false;
+      res = await send('GET');
+    }
+    final status = res.statusCode;
+    await res.drain<void>();
+    if (epoch != cloud.generation || !cloud.online) return false;
+    if (status == 401) {
+      await handleCloudRevoked(epoch);
+      return false;
+    }
+    return status == 204 || status == 200 || status == 404;
   }
 
   void scheduleCloudRestoreRetry() {
@@ -261,12 +536,16 @@ extension _Cloud on _Desk {
     }
   }
 
-  Future<void> loginCloud(J a, {bool restoring = false}) async {
+  Future<void> loginCloud(
+    J a, {
+    bool restoring = false,
+    bool temporary = false,
+  }) async {
     if (cloud.busy || cloud.online) return;
     cloud.reset();
     final epoch = cloud.generation;
     cloud.busy = true;
-    cloud.state = '正在登录';
+    cloud.state = temporary ? '正在临时登录' : '正在登录';
     refresh();
     bool push = false;
     try {
@@ -297,13 +576,18 @@ extension _Cloud on _Desk {
       if (epoch != cloud.generation) return;
       // Only switch after authentication and decryption. A new account starts
       // with its own defaults, even when the local profile has pending edits.
-      final target = people.cast<J>().where((profile) {
-        final sync = profile['sync'];
-        return sync['url'] == cloud.url && sync['account'] == cloud.account;
-      }).firstOrNull;
-      final saved = target?['sync'] ?? const <String, dynamic>{};
       final rev = remote['rev'] as int;
-      if ((saved['rev'] ?? 0) > rev) throw '云端版本回退，请核对服务';
+      final target = temporary
+          ? null
+          : people.cast<J>().where((profile) {
+              final sync = profile['sync'];
+              return sync['url'] == cloud.url &&
+                  sync['account'] == cloud.account;
+            }).firstOrNull;
+      final saved = target?['sync'] ?? const <String, dynamic>{};
+      if (!temporary && (saved['rev'] ?? 0) > rev) {
+        throw '云端版本回退，请核对服务';
+      }
       if (hasSessions || draft != null) {
         if (!await confirm('切换到云端配置', '将断开当前会话并关闭编辑，继续吗？')) {
           if (epoch == cloud.generation) {
@@ -317,31 +601,48 @@ extension _Cloud on _Desk {
       }
 
       clearSessions();
-      data['localUser'] ??= data['user'] ?? 0;
-      final profile =
-          target ?? (blank('云端 · ${cloud.account}')..['kind'] = 'cloud');
-      if (target == null) people.add(profile);
-      data['user'] = people.indexOf(profile);
-      cloud.online = true;
-      cloud.restoreAttempts = 0;
-      go(page);
-      if (rev == 0 || saved['rev'] == rev && saved['dirty'] == true) {
-        push = true;
-        mark(rev, true);
-      } else if (saved['dirty'] == true) {
-        // Keep the original revision until the user resolves this conflict.
-        saved['token'] = cloud.token;
-        saved['phrase'] = cloud.phrase;
-        paused(remote);
-        save();
+      if (temporary) {
+        final profile = blank('临时 · ${cloud.account}')..['kind'] = 'cloud';
+        cloud.temporary = true;
+        cloud.temporaryProfile = profile;
+        cloud.online = true;
+        cloud.restoreAttempts = 0;
+        go(page);
+        if (rev == 0) {
+          push = true;
+          mark(0, true);
+        } else {
+          profile.addAll(remote['data']);
+          mark(rev, false);
+        }
       } else {
-        p.addAll(remote['data']);
-        mark(rev, false);
+        data['localUser'] ??= data['user'] ?? 0;
+        final profile =
+            target ?? (blank('云端 · ${cloud.account}')..['kind'] = 'cloud');
+        if (target == null) people.add(profile);
+        data['user'] = people.indexOf(profile);
+        cloud.online = true;
+        cloud.restoreAttempts = 0;
+        go(page);
+        if (rev == 0 || saved['rev'] == rev && saved['dirty'] == true) {
+          push = true;
+          mark(rev, true);
+        } else if (saved['dirty'] == true) {
+          // Keep the original revision until the user resolves this conflict.
+          saved['token'] = cloud.token;
+          saved['phrase'] = cloud.phrase;
+          paused(remote);
+          save();
+        } else {
+          p.addAll(remote['data']);
+          mark(rev, false);
+        }
       }
+      startCloudWatch();
     } catch (e) {
       if (epoch == cloud.generation) {
         if (restoring && invalidCredentials(e)) {
-          rejectCloudLogin(e);
+          await rejectCloudLogin(e, expectedEpoch: epoch);
         } else {
           cloud.reset();
           cloud.error = restoring ? '自动登录失败 · $e' : '$e';
@@ -360,21 +661,13 @@ extension _Cloud on _Desk {
 
   bool invalidCredentials(Object e) => e == '账户或访问令牌无效' || e == '口令错误或数据损坏';
 
-  void rejectCloudLogin(Object error) {
-    final sync = selectedProfile['sync'];
-    if (hasPendingCloudChanges) {
-      // Preserve unsent edits for re-authentication without exposing them.
-      sync.remove('token');
-      sync.remove('phrase');
-      clearSessions();
-      cloud.reset();
-      go(4);
-      save();
-    } else {
-      discardCloudProfiles();
-    }
-    cloud.error = '$error';
-    refresh();
+  Future<void> rejectCloudLogin(Object error, {int? expectedEpoch}) async {
+    await clearCloudSession(
+      purgeDisk: true,
+      expectedEpoch: expectedEpoch,
+      error: '$error',
+      notice: '当前设备授权已失效，已清除本机云端数据',
+    );
   }
 
   void queueSync([int delay = 400]) {
@@ -409,7 +702,7 @@ extension _Cloud on _Desk {
     } catch (e) {
       if (epoch != cloud.generation) return;
       if (invalidCredentials(e)) {
-        rejectCloudLogin(e);
+        await rejectCloudLogin(e, expectedEpoch: epoch);
         return;
       }
       if (e == 'conflict') {
@@ -421,7 +714,7 @@ extension _Cloud on _Desk {
         } catch (ex) {
           if (epoch == cloud.generation) {
             if (invalidCredentials(ex)) {
-              rejectCloudLogin(ex);
+              await rejectCloudLogin(ex, expectedEpoch: epoch);
               return;
             }
             cloud.error = '$ex';

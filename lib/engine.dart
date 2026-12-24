@@ -300,6 +300,7 @@ class Engine {
   Timer? timer;
   void Function(J)? event;
   String home = '', staging = '';
+  bool ownsStaging = false;
   bool get desktopWindow => Platform.isWindows;
   bool get supportsFolderPicker => Platform.isWindows || Platform.isMacOS;
   Future<bool> openUrl(String url) => openExternalUrl(url);
@@ -344,10 +345,45 @@ class Engine {
     final stored = await request('open', device);
     if (Platform.isWindows) {
       staging = '${device['dir']}\\transfer';
+      ownsStaging = true;
     } else {
       staging = home;
+      ownsStaging = Platform.isAndroid && staging.isNotEmpty;
     }
     return stored == null ? {} : J.from(stored);
+  }
+
+  Future<void> clearStaging() async {
+    if (!ownsStaging || staging.isEmpty) return;
+    final dir = Directory(staging);
+    if (!await dir.exists()) return;
+    Future<void> removeEntry(FileSystemEntity entity) async {
+      try {
+        final type = await FileSystemEntity.type(
+          entity.path,
+          followLinks: false,
+        );
+        if (type == FileSystemEntityType.link ||
+            localAttributes(entity.path) & 0x400 != 0) {
+          await entity.delete();
+          return;
+        }
+        if (type == FileSystemEntityType.directory) {
+          await for (final child in Directory(
+            entity.path,
+          ).list(followLinks: false)) {
+            await removeEntry(child);
+          }
+          await Directory(entity.path).delete();
+        } else if (type != FileSystemEntityType.notFound) {
+          await File(entity.path).delete();
+        }
+      } catch (_) {}
+    }
+
+    await for (final entity in dir.list(followLinks: false)) {
+      await removeEntry(entity);
+    }
   }
 
   void send(String op, [J args = const {}]) {
