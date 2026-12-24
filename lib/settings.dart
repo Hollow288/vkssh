@@ -153,6 +153,8 @@ extension _Settings on _Desk {
                   Divider(height: 46, color: line),
                   if (page == 4)
                     accounts()
+                  else if (page == 6)
+                    experimental()
                   else if (p['known'].isEmpty)
                     Padding(
                       padding: const EdgeInsets.all(28),
@@ -382,6 +384,254 @@ extension _Settings on _Desk {
     ),
   ]);
 
+  Widget _winterSwitch(bool value, VoidCallback onTap) => Semantics(
+    toggled: value,
+    label: '冰雪特效',
+    child: InkWell(
+      key: const ValueKey('winter-enabled'),
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        width: 38,
+        height: 21,
+        padding: const EdgeInsets.all(2.5),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          color: value ? green : line,
+        ),
+        child: AnimatedAlign(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+          child: Container(
+            width: 16,
+            height: 16,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: value
+                  ? tone(
+                      'onaccent',
+                      dark ? const Color(0xff09281e) : Colors.white,
+                    )
+                  : paper,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _winterChip({
+    required Key key,
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) => Expanded(
+    child: Material(
+      color: selected ? activeBg : inputFill,
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: BorderSide(color: selected ? green : line),
+      ),
+      child: InkWell(
+        key: key,
+        borderRadius: radius,
+        onTap: onTap,
+        child: SizedBox(
+          height: compact ? 38 : 34,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              ico(icon, c: selected ? green : muted, size: 15),
+              space(6),
+              Flexible(
+                child: txt(
+                  label,
+                  fs: 12.5,
+                  c: selected ? green : ink,
+                  bold: selected,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _winterSegmented({
+    required String title,
+    required String keyPrefix,
+    required Map<String, String> options,
+    required String selected,
+    required ValueChanged<String> onSelected,
+    bool enabled = true,
+  }) => AnimatedOpacity(
+    opacity: enabled ? 1.0 : 0.45,
+    duration: const Duration(milliseconds: 160),
+    child: IgnorePointer(
+      ignoring: !enabled,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          txt(title, fs: 12, c: muted),
+          const SizedBox(height: 6),
+          Container(
+            height: compact ? 38 : 34,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: inputFill,
+              borderRadius: radius,
+              border: Border.all(color: line),
+            ),
+            child: Row(
+              children: [
+                for (final entry in options.entries)
+                  Expanded(
+                    child: Material(
+                      color: entry.key == selected
+                          ? activeBg
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(4),
+                      child: InkWell(
+                        key: ValueKey('$keyPrefix-${entry.key}'),
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () => onSelected(entry.key),
+                        child: Center(
+                          child: txt(
+                            entry.value,
+                            fs: 12,
+                            c: entry.key == selected ? green : muted,
+                            bold: entry.key == selected,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget appearanceWinterControls() {
+    final w = winter;
+    final positionOpts = winterSnowPositionsFor(
+      supportsOutside: supportsOutsideWinter,
+    );
+    final posEnabled = w.snowdrift || w.snowfall;
+    return col([
+      head(L.snowflake, '冰雪特效', [
+        txt(w.enabled ? '已开启' : '已关闭', fs: 12, c: w.enabled ? green : muted),
+        space(8),
+        _winterSwitch(
+          w.enabled,
+          () => updateWinter(w.copyWith(enabled: !w.enabled)),
+        ),
+      ]),
+      AnimatedOpacity(
+        opacity: w.enabled ? 1.0 : 0.46,
+        duration: const Duration(milliseconds: 180),
+        child: IgnorePointer(
+          ignoring: !w.enabled,
+          child: col([
+            Row(
+              children: [
+                _winterChip(
+                  key: const ValueKey('winter-snowfall'),
+                  icon: L.cloudSnow,
+                  label: '飘雪',
+                  selected: w.snowfall,
+                  onTap: () => updateWinter(w.copyWith(snowfall: !w.snowfall)),
+                ),
+                space(8),
+                _winterChip(
+                  key: const ValueKey('winter-snowdrift'),
+                  icon: L.mountainSnow,
+                  label: '顶部积雪',
+                  selected: w.snowdrift,
+                  onTap: () =>
+                      updateWinter(w.copyWith(snowdrift: !w.snowdrift)),
+                ),
+                space(8),
+                _winterChip(
+                  key: const ValueKey('winter-frost'),
+                  icon: L.snowflake,
+                  label: '边角冰冻',
+                  selected: w.frost,
+                  onTap: () => updateWinter(w.copyWith(frost: !w.frost)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (compact) ...[
+              _winterSegmented(
+                title: '效果强度',
+                keyPrefix: 'winter-intensity',
+                options: winterIntensityLabels,
+                selected: w.intensity,
+                onSelected: (v) => updateWinter(w.copyWith(intensity: v)),
+              ),
+              const SizedBox(height: 10),
+              _winterSegmented(
+                title: '积雪位置',
+                keyPrefix: 'winter-position',
+                options: positionOpts,
+                selected: w.snowPosition,
+                enabled: posEnabled,
+                onSelected: (v) => updateWinter(w.copyWith(snowPosition: v)),
+              ),
+            ] else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    flex: 4,
+                    child: _winterSegmented(
+                      title: '效果强度',
+                      keyPrefix: 'winter-intensity',
+                      options: winterIntensityLabels,
+                      selected: w.intensity,
+                      onSelected: (v) =>
+                          updateWinter(w.copyWith(intensity: v)),
+                    ),
+                  ),
+                  space(10),
+                  Expanded(
+                    flex: supportsOutsideWinter ? 5 : 3,
+                    child: _winterSegmented(
+                      title: '积雪位置',
+                      keyPrefix: 'winter-position',
+                      options: positionOpts,
+                      selected: w.snowPosition,
+                      enabled: posEnabled,
+                      onSelected: (v) =>
+                          updateWinter(w.copyWith(snowPosition: v)),
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 10),
+            txt(
+              supportsOutsideWinter
+                  ? '「窗口外顶」会在窗口上方浮空飘雪并堆积积雪（最大化时自动切回顶沿），均透传交互。'
+                  : '顶部积雪与边角冰晶均透传交互，不影响窗口拖拽或终端输入。',
+              fs: 11.5,
+              c: muted,
+              lines: 2,
+            ),
+          ]),
+        ),
+      ),
+    ]);
+  }
+
   Widget appearancePreview() {
     final ansi = terminalTheme();
     return col([
@@ -466,6 +716,31 @@ extension _Settings on _Desk {
     ]);
   }
 
+  Widget experimental() => Align(
+    alignment: Alignment.topLeft,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 720),
+      child: col([
+        txt(
+          '探索中的界面与交互能力，按需开启，不影响核心连接与配置同步。',
+          c: muted,
+          fs: 12.5,
+          lines: 2,
+        ),
+        const SizedBox(height: 18),
+        Container(
+          padding: EdgeInsets.all(compact ? 14 : 18),
+          decoration: BoxDecoration(
+            color: surface,
+            borderRadius: radius,
+            border: Border.all(color: line),
+          ),
+          child: appearanceWinterControls(),
+        ),
+      ]),
+    ),
+  );
+
   Widget appearancePage({required double padX, required double padY}) {
     return LayoutBuilder(
       builder: (_, box) {
@@ -511,7 +786,7 @@ extension _Settings on _Desk {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Padding(
-                            padding: const EdgeInsets.only(right: 10),
+                            padding: const EdgeInsets.only(right: 14),
                             child: themeHeader,
                           ),
                           Expanded(
@@ -519,7 +794,7 @@ extension _Settings on _Desk {
                               key: const ValueKey('appearance-theme-scroll'),
                               primary: false,
                               padding: EdgeInsets.only(
-                                right: 10,
+                                right: 14,
                                 bottom: padY,
                               ),
                               child: appearanceThemes(),
@@ -539,7 +814,7 @@ extension _Settings on _Desk {
                       child: SingleChildScrollView(
                         key: const ValueKey('appearance-preview-scroll'),
                         primary: false,
-                        padding: EdgeInsets.only(bottom: padY),
+                        padding: EdgeInsets.only(right: 14, bottom: padY),
                         child: col([
                           const SizedBox(height: 6),
                           appearancePreview(),

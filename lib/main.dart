@@ -11,7 +11,9 @@ import 'dart:ui'
         ParagraphConstraints,
         PlatformDispatcher;
 import 'dart:ui' as ui_image show ImageDescriptor, ImmutableBuffer, Image;
+import 'dart:ui' as ui_gfx show Gradient, PictureRecorder;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart'
@@ -43,10 +45,11 @@ part 'sync.dart';
 part 'update.dart';
 part 'palette.dart';
 part 'os_icons.dart';
+part 'winter.dart';
 
 typedef L = LucideIcons;
 const mono = 'JetBrains Mono';
-const navNames = ['主机', '代理', '快捷指令', '外观与字体', '账户与同步', '已知主机'];
+const navNames = ['主机', '代理', '快捷指令', '外观与字体', '账户与同步', '已知主机', '实验性'];
 const navIcons = [
   L.server,
   L.route,
@@ -54,6 +57,7 @@ const navIcons = [
   L.palette,
   L.cloud,
   L.shieldCheck,
+  L.flaskConical,
 ];
 const collections = ['hosts', 'proxies', 'items'];
 const gap = SizedBox(width: 8, height: 8);
@@ -211,6 +215,28 @@ class DeskBinding extends WidgetsFlutterBinding {
   }
 }
 
+class _HoverValue<T> implements WidgetStateProperty<T> {
+  const _HoverValue(this.normal, this.active);
+  final T normal;
+  final T active;
+
+  @override
+  T resolve(Set<WidgetState> states) =>
+      states.contains(WidgetState.hovered) ||
+          states.contains(WidgetState.dragged)
+      ? active
+      : normal;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _HoverValue<T> &&
+      other.normal == normal &&
+      other.active == active;
+
+  @override
+  int get hashCode => Object.hash(normal, active);
+}
+
 void main() {
   DeskBinding.ensureInitialized();
   runApp(const DeskApp());
@@ -293,6 +319,13 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   Color get activeBg => green.withValues(alpha: .11);
   String get font => ui['font'] ?? mono;
   double get size => (ui['size'] ?? (compact ? 13 : 14)).toDouble();
+  bool get supportsOutsideWinter => Platform.isWindows && core.desktopWindow;
+  WinterConfig get winter =>
+      WinterConfig.fromUi(ui, supportsOutside: supportsOutsideWinter);
+  void updateWinter(WinterConfig next) {
+    ui['winter'] = next.toJson();
+    save();
+  }
   bool compact = false, wide = false, maximized = false;
   double get editorWidth => MediaQuery.sizeOf(context).width >= 1450
       ? 370
@@ -659,8 +692,9 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
 
   Widget navigation() {
     final startIndex = page < 3 ? 0 : 3;
+    final endIndex = page < 3 ? 3 : navNames.length;
     final buttons = [
-      for (int i = startIndex; i < startIndex + 3; i++)
+      for (int i = startIndex; i < endIndex; i++)
         if (compact)
           Expanded(
             child: InkWell(
@@ -750,6 +784,18 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
       dividerColor: line,
       hoverColor: hoverFill,
       splashFactory: NoSplash.splashFactory,
+      scrollbarTheme: ScrollbarThemeData(
+        thickness: const _HoverValue<double>(4.5, 6.5),
+        radius: const Radius.circular(4),
+        crossAxisMargin: 2,
+        mainAxisMargin: 4,
+        thumbColor: _HoverValue<Color>(
+          muted.withValues(alpha: dark ? 0.32 : 0.28),
+          muted.withValues(alpha: dark ? 0.56 : 0.48),
+        ),
+        trackColor: const WidgetStatePropertyAll(Colors.transparent),
+        trackBorderColor: const WidgetStatePropertyAll(Colors.transparent),
+      ),
       visualDensity: VisualDensity.compact,
       fontFamily: 'Inter',
       fontFamilyFallback: [
@@ -779,74 +825,92 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
           child: Scaffold(
             backgroundColor: bg,
             body: SafeArea(
-              child: Column(
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  bar(),
-                  Expanded(
-                    child: active != null
-                        ? workspace(active!)
-                        : compact && draft != null
-                        ? editor()
-                        : Builder(
-                            builder: (_) {
-                              final editorWidget = !compact && draft != null
-                                  ? (_closingEditor = editor())
-                                  : _closingEditor;
-                              final width = editorWidth;
-                              return AnimatedBuilder(
-                                animation: editorCurve,
-                                builder: (_, _) {
-                                  final t = editorCurve.value;
-                                  final showPanel =
-                                      !compact &&
-                                      editorWidget != null &&
-                                      (draft != null || t > 0);
-                                  final panelWidth = width * t;
-                                  return Flex(
-                                    direction: compact
-                                        ? Axis.vertical
-                                        : Axis.horizontal,
-                                    children: [
-                                      navigation(),
-                                      Expanded(
-                                        child: page < 3
-                                            ? library()
-                                            : settings(),
-                                      ),
-                                      if (showPanel)
-                                        SizedBox(
-                                          key: const ValueKey(
-                                            'editor-drawer-slot',
+                  Column(
+                    children: [
+                      bar(),
+                      Expanded(
+                        child: active != null
+                            ? workspace(active!)
+                            : compact && draft != null
+                            ? editor()
+                            : Builder(
+                                builder: (_) {
+                                  final editorWidget = !compact && draft != null
+                                      ? (_closingEditor = editor())
+                                      : _closingEditor;
+                                  final width = editorWidth;
+                                  return AnimatedBuilder(
+                                    animation: editorCurve,
+                                    builder: (_, _) {
+                                      final t = editorCurve.value;
+                                      final showPanel =
+                                          !compact &&
+                                          editorWidget != null &&
+                                          (draft != null || t > 0);
+                                      final panelWidth = width * t;
+                                      return Flex(
+                                        direction: compact
+                                            ? Axis.vertical
+                                            : Axis.horizontal,
+                                        children: [
+                                          navigation(),
+                                          Expanded(
+                                            child: page < 3
+                                                ? library()
+                                                : settings(),
                                           ),
-                                          width: panelWidth,
-                                          child: ClipRect(
-                                            child: OverflowBox(
-                                              alignment: Alignment.centerLeft,
-                                              minWidth: width,
-                                              maxWidth: width,
-                                              child: IgnorePointer(
-                                                ignoring: draft == null,
-                                                child: ExcludeFocus(
-                                                  excluding: draft == null,
-                                                  child: Opacity(
-                                                    opacity: t.clamp(0.0, 1.0),
-                                                    child: RepaintBoundary(
-                                                      child: editorWidget,
+                                          if (showPanel)
+                                            SizedBox(
+                                              key: const ValueKey(
+                                                'editor-drawer-slot',
+                                              ),
+                                              width: panelWidth,
+                                              child: ClipRect(
+                                                child: OverflowBox(
+                                                  alignment:
+                                                      Alignment.centerLeft,
+                                                  minWidth: width,
+                                                  maxWidth: width,
+                                                  child: IgnorePointer(
+                                                    ignoring: draft == null,
+                                                    child: ExcludeFocus(
+                                                      excluding: draft == null,
+                                                      child: Opacity(
+                                                        opacity: t.clamp(
+                                                          0.0,
+                                                          1.0,
+                                                        ),
+                                                        child: RepaintBoundary(
+                                                          child: editorWidget,
+                                                        ),
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                        ),
-                                    ],
+                                        ],
+                                      );
+                                    },
                                   );
                                 },
-                              );
-                            },
-                          ),
+                              ),
+                      ),
+                      if (!compact) statusBar(),
+                    ],
                   ),
-                  if (!compact) statusBar(),
+                  WinterOverlay(
+                    config: winter,
+                    dark: dark,
+                    topBg: topBg,
+                    accent: green,
+                    barHeight: compact ? 45.0 : 43.0,
+                    maximized: maximized,
+                    supportsOutsideCrown: supportsOutsideWinter,
+                  ),
                 ],
               ),
             ),

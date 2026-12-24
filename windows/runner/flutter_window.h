@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "win32_window.h"
+#include "winter_crown.h"
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -37,6 +38,7 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  std::unique_ptr<WinterCrown> winter_crown_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

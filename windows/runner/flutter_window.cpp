@@ -158,6 +158,26 @@ bool FlutterWindow::OnCreate() {
       result->Success();
       return;
     }
+    if (method == "setWinterCrown") {
+      WinterCrownConfig cfg{};
+      if (call.arguments()) {
+        if (const auto* args =
+                std::get_if<flutter::EncodableMap>(call.arguments())) {
+          cfg.enabled = ReadBool(*args, "enabled");
+          cfg.snowfall = ReadBool(*args, "snowfall");
+          cfg.snowdrift = ReadBool(*args, "snowdrift");
+          cfg.dark = ReadBool(*args, "dark");
+          const std::string intensity = ReadString(*args, "intensity");
+          cfg.intensity = intensity == "light" ? 0 : (intensity == "heavy" ? 2 : 1);
+        }
+      }
+      if (!winter_crown_) {
+        winter_crown_ = std::make_unique<WinterCrown>(window);
+      }
+      winter_crown_->UpdateConfig(cfg);
+      result->Success();
+      return;
+    }
     if (method == "openFolder") {
       IFileOpenDialog* picker = nullptr;
       HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
@@ -246,6 +266,9 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
+    if (this->winter_crown_) {
+      this->winter_crown_->SyncBounds();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -257,6 +280,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (winter_crown_) {
+    winter_crown_->Destroy();
+    winter_crown_.reset();
+  }
   if (drop_target_) {
     if (drop_hwnd_) {
       ::RevokeDragDrop(drop_hwnd_);
@@ -304,5 +331,19 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       break;
   }
 
-  return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+  const LRESULT res =
+      Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+  if (winter_crown_) {
+    switch (message) {
+      case WM_MOVE:
+      case WM_SIZE:
+      case WM_WINDOWPOSCHANGED:
+      case WM_SHOWWINDOW:
+      case WM_DPICHANGED:
+      case WM_EXITSIZEMOVE:
+        winter_crown_->SyncBounds();
+        break;
+    }
+  }
+  return res;
 }
