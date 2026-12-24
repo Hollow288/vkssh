@@ -538,27 +538,91 @@ extension _Dock on _Desk {
     );
     if (header) return row;
     final dest = joinPath(path, f['name'], false);
+    final canDragOut =
+        !compact &&
+        (Platform.isWindows || Platform.isMacOS) &&
+        s.ft.allowed(f) &&
+        s.ready &&
+        s.files &&
+        !s.transferring;
+    final Widget interactiveRow = Material(
+      color: targeted ? blue : Colors.transparent,
+      child: InkWell(
+        hoverColor: hoverFill,
+        onTap: () {
+          if (f['folder'] == true) {
+            ls(s, dest, navigate: true);
+          } else {
+            copyText(dest, '已复制文件路径');
+          }
+        },
+        onDoubleTap:
+            f['folder'] != true && s.ft.allowed(f) && s.ready && s.files
+            ? () => openPreview(s, false, path, f)
+            : null,
+        child: row,
+      ),
+    );
+    if (!canDragOut) {
+      return fileMenuRegion(s, false, path, f, interactiveRow);
+    }
+    final dragData = (
+      fromLeft: false,
+      sessionId: s.id,
+      isLocal: false,
+      path: path,
+      files: [f],
+    );
+    final feedback = Material(
+      elevation: 2,
+      color: rail,
+      borderRadius: radius,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 235),
+        padding: const EdgeInsets.all(9),
+        child: txt(f['name']),
+      ),
+    );
     return fileMenuRegion(
       s,
       false,
       path,
       f,
-      Material(
-        color: targeted ? blue : Colors.transparent,
-        child: InkWell(
-          hoverColor: hoverFill,
-          onTap: () {
-            if (f['folder'] == true) {
-              ls(s, dest, navigate: true);
-            } else {
-              copyText(dest, '已复制文件路径');
+      Listener(
+        onPointerDown: (e) {
+          dragOutOrigin = e.position;
+          dragOutPointer = e.position;
+          dragOutHandedOff = false;
+        },
+        onPointerMove: (e) {
+          dragOutPointer = e.position;
+        },
+        child: Draggable<_DraggedFiles>(
+          data: dragData,
+          feedback: feedback,
+          onDragStarted: () {
+            dragOutHandedOff = false;
+          },
+          onDragEnd: (_) {
+            dragOutOrigin = null;
+            dragOutPointer = null;
+            dragOutHandedOff = false;
+          },
+          onDraggableCanceled: (_, _) {
+            dragOutOrigin = null;
+            dragOutPointer = null;
+            dragOutHandedOff = false;
+          },
+          onDragUpdate: (details) {
+            if (dragOutHandedOff || draggingOut) return;
+            final pos = dragOutPointer ?? details.globalPosition;
+            final origin = dragOutOrigin ??= pos;
+            if ((pos - origin).distance >= 14) {
+              dragOutHandedOff = true;
+              unawaited(startExternalDragOut(dragData));
             }
           },
-          onDoubleTap:
-              f['folder'] != true && s.ft.allowed(f) && s.ready && s.files
-              ? () => openPreview(s, false, path, f)
-              : null,
-          child: row,
+          child: interactiveRow,
         ),
       ),
     );

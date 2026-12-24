@@ -315,6 +315,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_SYSCOMMAND: {
+      const WPARAM cmd = wparam & 0xFFF0;
+      if (winter_crown_ && (cmd == SC_MINIMIZE || cmd == SC_MAXIMIZE)) {
+        winter_crown_->HideCrown();
+      }
+      break;
+    }
     case WM_SIZE:
       if (flutter_controller_ && wparam != SIZE_MINIMIZED &&
           maximized_ != (wparam == SIZE_MAXIMIZED)) {

@@ -35,6 +35,7 @@ void main() {
       );
       core = Engine(libraryPath: dll, storagePath: '${dir.path}/local');
       await core.open();
+      core.downloadDir = core.staging;
     });
     Future<void> waitFor(bool Function() check) async {
       for (var i = 0; i < 120 && !check(); i++) {
@@ -70,8 +71,8 @@ void main() {
       await mouse.up();
       await mouse.removePointer();
       await tester.pumpAndSettle();
-      final option = find.widgetWithText(PopupMenuItem<String>, action);
-      expect(tester.widget<PopupMenuItem<String>>(option).enabled, isTrue);
+      final option = find.widgetWithText(EntryMenuItem, action);
+      expect(tester.widget<EntryMenuItem>(option).enabled, isTrue);
       await tester.tap(option);
       await tester.pump();
     }
@@ -167,7 +168,7 @@ void main() {
       await tap(find.text('Keyboard').last, settle: false);
       await waitFor(() => find.text('demo').evaluate().isNotEmpty);
       expect(find.textContaining('已选 2'), findsOneWidget);
-      await tap(find.text('上传'));
+      await tap(find.text('传输').first);
       await waitFor(() => find.text('已完成').evaluate().length == 2);
       // The directory refresh finishes after all job statuses are updated.
       await waitFor(queueIdle);
@@ -249,7 +250,7 @@ void main() {
       await tap(find.byTooltip('选择 notes'));
       await tap(find.byTooltip('选择 readme.txt'));
       expect(find.textContaining('已选 2'), findsOneWidget);
-      await tap(find.text('下载'));
+      await tap(find.text('传输').last);
       await waitFor(
         () =>
             find.text('有跳过').evaluate().isNotEmpty &&

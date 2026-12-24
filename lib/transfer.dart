@@ -1,5 +1,28 @@
 part of 'main.dart';
 
+class EntryMenuItem extends PopupMenuItem<String> {
+  const EntryMenuItem({
+    super.key,
+    required super.value,
+    required super.enabled,
+    required super.height,
+    required super.padding,
+    required super.child,
+    required this.onSelect,
+  });
+
+  final ValueChanged<String?> onSelect;
+
+  @override
+  PopupMenuItemState<String, PopupMenuItem<String>> createState() =>
+      _EntryMenuItemState();
+}
+
+class _EntryMenuItemState extends PopupMenuItemState<String, EntryMenuItem> {
+  @override
+  void handleTap() => widget.onSelect(widget.value);
+}
+
 enum TransferKind { upload, download, relay }
 
 class TransferJob {
@@ -243,6 +266,17 @@ extension _Transfer on _Desk {
     ),
   );
 
+  void dismissEntryMenu([String? value]) {
+    final overlay = entryMenuOverlay;
+    final completer = entryMenuCompleter;
+    entryMenuOverlay = null;
+    entryMenuCompleter = null;
+    overlay?.remove();
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(value);
+    }
+  }
+
   Future<void> showEntryMenu(
     BuildContext rowContext,
     Session s,
@@ -253,25 +287,29 @@ extension _Transfer on _Desk {
     Session? transferOwner,
     bool? fromLeft,
   }) async {
+    openMenu?.close();
+    dismissEntryMenu();
     final owner = transferOwner ?? s;
     final isSftpPage = owner.ftp && owner == transfer;
     final leftSide = fromLeft ?? disk;
-    if (owner.ft.menuTarget != null) return;
     final available =
         s.ft.allowed(f) &&
         (disk ? s.local == path : s.ready && s.files && s.path == path);
     final busy = isSftpPage ? sftpBusy : s.transferring;
     final writable = available && !busy;
-    final (_, _, menuTransferLabel) = isSftpPage
-        ? transferVerb(owner, leftSide)
-        : (disk ? L.upload : L.download, '', disk ? '上传' : '下载');
+    final canDownloadLocal = !disk && available && !busy && downloadDir.isNotEmpty;
+    final canCrossTransfer = isSftpPage && available && canTransfer(owner);
+    final (_, _, transferMenuLabel) = transferVerb(owner, leftSide);
     final height = compact ? 40.0 : 32.0;
-    PopupMenuItem<String> item(String value, String label, bool enabled) =>
-        PopupMenuItem<String>(
+
+    final completer = Completer<String?>();
+    EntryMenuItem item(String value, String label, bool enabled) =>
+        EntryMenuItem(
           value: value,
           enabled: enabled,
           height: height,
           padding: const EdgeInsets.symmetric(horizontal: 12),
+          onSelect: dismissEntryMenu,
           child: txt(
             label,
             c: !enabled
@@ -287,19 +325,16 @@ extension _Transfer on _Desk {
         item('view', '查看', available),
         item('edit', '编辑', writable),
       ],
-      item(
-        'transfer',
-        menuTransferLabel,
-        available && (isSftpPage ? canTransfer(owner) : canTransfer(s)),
-      ),
+      if (!disk) item('download', '下载', canDownloadLocal),
+      if (disk || canCrossTransfer)
+        item('transfer', transferMenuLabel, canCrossTransfer),
       item('rename', '重命名', writable),
       item('delete', '删除', writable),
     ];
 
     // Keep the filename visible, including in the short dock below the shell.
-    final overlay =
-        Navigator.of(rowContext).overlay!.context.findRenderObject()
-            as RenderBox;
+    final overlayState = Overlay.of(rowContext, rootOverlay: true);
+    final overlay = overlayState.context.findRenderObject() as RenderBox;
     final row = rowContext.findRenderObject() as RenderBox;
     final top = row.localToGlobal(Offset.zero, ancestor: overlay).dy;
     final below = top + row.size.height + 2;
@@ -313,36 +348,78 @@ extension _Transfer on _Desk {
     final menuX = (localPosition.dx + 4)
         .clamp(8.0, math.max(8.0, overlay.size.width - menuWidth - 8))
         .toDouble();
-    final anchor = RelativeRect.fromLTRB(
-      menuX,
-      y,
-      menuX + 1,
-      math.max(0.0, overlay.size.height - y),
-    );
-    owner.ft.menuTarget = (s.id, disk, path, f['name'] as String);
+    final barBottom =
+        MediaQuery.paddingOf(context).top + (compact ? 45.0 : 43.0);
+    final menuTheme = Theme.of(rowContext);
+    final target = (s.id, disk, path, f['name'] as String);
+    owner.ft.menuTarget = target;
     refresh();
+
+    final entry = OverlayEntry(
+      builder: (_) => Theme(
+        data: menuTheme,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Leave the window title bar unobstructed so the user can drag the
+            // window freely while the right-click menu stays open.
+            Positioned(
+              top: barBottom,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (_) => dismissEntryMenu(),
+                child: const SizedBox.expand(),
+              ),
+            ),
+            Positioned(
+              left: menuX,
+              top: y,
+              child: Semantics(
+                role: SemanticsRole.menu,
+                explicitChildNodes: true,
+                child: Material(
+                  key: const ValueKey('entry-context-menu'),
+                  color: paper,
+                  surfaceTintColor: Colors.transparent,
+                  shadowColor: Colors.black.withValues(alpha: dark ? .55 : .25),
+                  elevation: 7,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                    side: BorderSide(color: line.withValues(alpha: .7)),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: SizedBox(
+                    width: menuWidth,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: items,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    entryMenuOverlay = entry;
+    entryMenuCompleter = completer;
+    overlayState.insert(entry);
+
     final String? value;
     try {
-      // Capture the file pane's theme so InkWell uses its light/dark hover color.
-      value = await showMenu<String>(
-        context: rowContext,
-        position: anchor,
-        constraints: const BoxConstraints.tightFor(width: menuWidth),
-        menuPadding: const EdgeInsets.all(4),
-        color: paper,
-        surfaceTintColor: Colors.transparent,
-        shadowColor: Colors.black.withValues(alpha: dark ? .55 : .25),
-        elevation: 7,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(9),
-          side: BorderSide(color: line.withValues(alpha: .7)),
-        ),
-        clipBehavior: Clip.antiAlias,
-        popUpAnimationStyle: AnimationStyle.noAnimation,
-        items: items,
-      );
+      value = await completer.future;
     } finally {
-      owner.ft.menuTarget = null;
+      if (owner.ft.menuTarget == target) {
+        owner.ft.menuTarget = null;
+      }
       refresh();
     }
     if (!mounted ||
@@ -362,11 +439,13 @@ extension _Transfer on _Desk {
         );
       case 'edit':
         await openEditor(s, disk, path, f);
+      case 'download':
+        await downloadToLocal(s, [f]);
       case 'transfer':
         if (isSftpPage) {
           await transferBetween(owner, leftSide, [f]);
         } else {
-          await sendFiles(s, disk, [f]);
+          await downloadToLocal(s, [f]);
         }
       case 'rename':
         await renameEntry(s, disk, path, f);
@@ -405,18 +484,11 @@ extension _Transfer on _Desk {
         !s.loading;
   }
 
-  (IconData, String, String) transferVerb(Session right, bool fromLeft) {
-    if (leftTransfer != null) {
-      return (
-        L.arrowRightLeft,
-        '传输',
-        fromLeft ? '传输到右侧' : '传输到左侧',
-      );
-    }
-    return fromLeft
-        ? (L.upload, '上传', '上传')
-        : (L.download, '下载', '下载');
-  }
+  (IconData, String, String) transferVerb(Session right, bool fromLeft) => (
+    L.arrowRightLeft,
+    '传输',
+    fromLeft ? '传输到右侧' : '传输到左侧',
+  );
 
   String sftpHostEndpoint(Session s) {
     final user = s.host['user'];
@@ -616,13 +688,121 @@ extension _Transfer on _Desk {
     }
   }
 
-  Future<void> sendFiles(Session s, bool upload, List<J> files) async {
-    if (s.ftp && s == transfer) {
-      await transferBetween(s, upload, files);
+  Future<void> downloadToLocal(Session src, List<J> files) async {
+    final isSftp = src.ftp && (src == transfer || src == leftTransfer);
+    final busy = isSftp ? sftpBusy : src.transferring;
+    final destDir = downloadDir;
+    if (busy ||
+        !src.ready ||
+        !src.files ||
+        src.path.isEmpty ||
+        destDir.isEmpty ||
+        files.isEmpty) {
       return;
     }
-    if (!canTransfer(s) || files.isEmpty) return;
-    await _transferLocalRemote(s, upload, files);
+    final remote = src.path;
+    final jobs = <TransferJob>[];
+    for (final f in files) {
+      final n = f['name'] as String;
+      if (!src.ft.allowed(f) ||
+          !_validTransferFilename(n, involvesWindowsDisk: true)) {
+        toast('不支持此文件名或链接');
+        return;
+      }
+      jobs.add(
+        TransferJob(
+          TransferKind.download,
+          n,
+          destDir,
+          f['folder'] == true,
+          source: isSftp && leftTransfer != null ? src.title : '',
+        ),
+      );
+    }
+    try {
+      if (!Directory(destDir).existsSync()) {
+        await Directory(destDir).create(recursive: true);
+      }
+    } catch (e) {
+      toast('无法创建下载目录 · $e');
+      return;
+    }
+    final queueOwner = isSftp ? (transfer ?? src) : src;
+    src.transferring = true;
+    if (isSftp) {
+      transfer?.transferring = true;
+      leftTransfer?.transferring = true;
+    }
+    queueOwner.ft.jobs.insertAll(0, jobs);
+    queueOwner.ft.expanded = true;
+    refresh();
+    try {
+      for (final job in jobs) {
+        if (!sessions.contains(src)) return;
+        final n = job.name;
+        final diskPath = joinPath(destDir, n, true);
+        job.status = '下载中';
+        refresh();
+        try {
+          if (!src.ready || !src.files) throw '连接已关闭';
+          final size = await rpc(src, 'download', {
+            'path': joinPath(remote, n, false),
+            'local': diskPath,
+            'folder': job.folder,
+          });
+          final int skipped = job.folder ? size['skipped'] : 0;
+          job.failed = skipped > 0;
+          job.status = skipped > 0 ? '有跳过' : '已完成';
+          job.detail = bytes(job.folder ? size['bytes'] : size);
+          if (skipped > 0) job.detail += ' · 跳过 $skipped 个链接、特殊文件或不支持的名称';
+          if (src.path == remote) {
+            src.ft.remote.remove(n);
+          }
+          if (!job.folder &&
+              Platform.isAndroid &&
+              active == queueOwner &&
+              jobs.length == 1) {
+            try {
+              await platform.invokeMethod('export', diskPath);
+            } catch (e) {
+              toast(e);
+            }
+          }
+        } catch (e) {
+          job.status = '失败';
+          job.failed = true;
+          job.detail = '$e';
+        }
+        refresh();
+      }
+      if (!sessions.contains(src)) return;
+      final sftp = transfer;
+      if (sftp != null &&
+          leftTransfer == null &&
+          !sftp.ft.leftPicking &&
+          sftp.local.isNotEmpty &&
+          paths.equals(sftp.local, destDir)) {
+        await loadLocal(sftp, destDir);
+      }
+      if (!isSftp) {
+        final failed = jobs.where((j) => j.failed).length;
+        if (failed == 0) {
+          final label = jobs.length == 1 ? jobs.first.name : '${jobs.length} 项';
+          toast('已下载 $label 到 $destDir');
+        } else if (jobs.length == 1 && jobs.first.detail.isNotEmpty) {
+          toast('下载失败 · ${jobs.first.detail}');
+        } else {
+          toast('下载完成，其中 $failed 项失败或有跳过');
+        }
+      }
+    } finally {
+      src.transferring = false;
+      if (isSftp) {
+        transfer?.transferring = false;
+        leftTransfer?.transferring = false;
+      }
+      refresh();
+    }
   }
 
   String? _hitTestExternalTarget(Offset logicalPos) {
@@ -882,10 +1062,16 @@ extension _Transfer on _Desk {
         job.status = '已完成';
         job.failed = false;
         job.detail = bytes((m['bytes'] as num?)?.toInt() ?? 0);
+        if (active != transfer) {
+          toast('已拖出下载 $name');
+        }
       case 'error':
         job.status = '失败';
         job.failed = true;
         job.detail = '${m['error'] ?? '拖出失败'}';
+        if (active != transfer) {
+          toast('拖出下载失败 · ${job.detail}');
+        }
     }
     refresh();
   }

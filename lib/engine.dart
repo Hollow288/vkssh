@@ -93,6 +93,7 @@ final _closeHandle = _kernel32
 final _getLastError = _kernel32
     .lookupFunction<Uint32 Function(), int Function()>('GetLastError');
 final _shell32 = DynamicLibrary.open('shell32.dll');
+final _ole32 = DynamicLibrary.open('ole32.dll');
 final _shellExecuteW = _shell32
     .lookupFunction<
       IntPtr Function(
@@ -112,6 +113,59 @@ final _shellExecuteW = _shell32
         int,
       )
     >('ShellExecuteW');
+final _shGetKnownFolderPath = _shell32
+    .lookupFunction<
+      Int32 Function(
+        Pointer<Uint8>,
+        Uint32,
+        IntPtr,
+        Pointer<Pointer<Utf16>>,
+      ),
+      int Function(
+        Pointer<Uint8>,
+        int,
+        int,
+        Pointer<Pointer<Utf16>>,
+      )
+    >('SHGetKnownFolderPath');
+final _coTaskMemFree = _ole32
+    .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+      'CoTaskMemFree',
+    );
+
+// Resolve the user's true Windows Desktop path via SHGetKnownFolderPath
+// (handles redirected / OneDrive Desktop folders cleanly).
+String? windowsDesktopDirectory() {
+  if (!Platform.isWindows) return null;
+  // FOLDERID_Desktop = {B4BFCC3A-DB2C-424C-B029-7FE99A87C641}
+  const guidBytes = <int>[
+    0x3A, 0xCC, 0xBF, 0xB4,
+    0x2C, 0xDB,
+    0x4C, 0x42,
+    0xB0, 0x29,
+    0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41,
+  ];
+  final guidPtr = calloc<Uint8>(16);
+  final outPtr = calloc<Pointer<Utf16>>();
+  try {
+    guidPtr.asTypedList(16).setAll(0, guidBytes);
+    final hr = _shGetKnownFolderPath(guidPtr, 0, 0, outPtr);
+    if (hr == 0 && outPtr.value != nullptr) {
+      final path = outPtr.value.toDartString();
+      if (path.isNotEmpty) return path;
+    }
+  } catch (_) {
+    // Fall back to USERPROFILE\Desktop below.
+  } finally {
+    if (outPtr.value != nullptr) {
+      _coTaskMemFree(outPtr.value.cast<Void>());
+    }
+    calloc.free(outPtr);
+    calloc.free(guidPtr);
+  }
+  final profile = Platform.environment['USERPROFILE'] ?? '';
+  return profile.isNotEmpty ? '$profile\\Desktop' : null;
+}
 
 String? parseExternalHttpUrl(String raw) {
   final trimmed = raw.trim();
@@ -300,9 +354,25 @@ class Engine {
   Timer? timer;
   void Function(J)? event;
   String home = '', staging = '';
+  String? downloadDir;
   bool ownsStaging = false;
   bool get desktopWindow => Platform.isWindows;
   bool get supportsFolderPicker => Platform.isWindows || Platform.isMacOS;
+  String defaultDownloadDirectory() {
+    final override = downloadDir?.trim() ?? '';
+    if (override.isNotEmpty) return override;
+    if (Platform.isWindows) {
+      final desktop = windowsDesktopDirectory();
+      if (desktop != null && desktop.isNotEmpty) return desktop;
+      if (home.isNotEmpty) return '$home\\Desktop';
+      return staging;
+    }
+    if (Platform.isMacOS || Platform.isLinux) {
+      final base = home.isNotEmpty ? home : (Platform.environment['HOME'] ?? '');
+      if (base.isNotEmpty) return '$base/Desktop';
+    }
+    return staging;
+  }
   Future<bool> openUrl(String url) => openExternalUrl(url);
   Future<J> open() async {
     lib = Platform.isIOS

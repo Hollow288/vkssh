@@ -232,10 +232,17 @@ extension _FilePreview on _Desk {
     final size = MediaQuery.sizeOf(context);
     final owner = transferOwner ?? s;
     final leftSide = fromLeft ?? disk;
-    final canSend = owner.ftp && owner == this.transfer
-        ? canTransfer(owner)
-        : canTransfer(s);
-    final (actionIcon, actionLabel, _) = owner.ftp && owner == this.transfer
+    final isSftp = owner.ftp && owner == this.transfer;
+    final canCrossTransfer = isSftp && canTransfer(owner);
+    final canDirectDownload =
+        !disk &&
+        s.ready &&
+        s.files &&
+        s.path == path &&
+        !(isSftp ? sftpBusy : s.transferring) &&
+        downloadDir.isNotEmpty;
+    final canSend = canCrossTransfer || canDirectDownload;
+    final (actionIcon, actionLabel, _) = canCrossTransfer
         ? transferVerb(owner, leftSide)
         : (disk ? L.upload : L.download, disk ? '上传' : '下载', '');
     final route = DialogRoute<bool>(
@@ -379,10 +386,10 @@ extension _FilePreview on _Desk {
         mounted &&
         active == owner &&
         (disk ? s.local : s.path) == path) {
-      if (owner.ftp && owner == this.transfer) {
+      if (canCrossTransfer) {
         await transferBetween(owner, leftSide, [f]);
-      } else {
-        await sendFiles(s, disk, [f]);
+      } else if (!disk) {
+        await downloadToLocal(s, [f]);
       }
     }
   }

@@ -168,9 +168,11 @@ bool Win32Window::Create(const std::wstring& title,
   const RECT& work = display.rcWork;
   const int width = std::min<int>(Scale(size.width, scale_factor), work.right - work.left);
   const int height = std::min<int>(Scale(size.height, scale_factor), work.bottom - work.top);
+  // Use WS_OVERLAPPEDWINDOW (including WS_CAPTION) so Windows DWM plays native
+  // minimize, maximize, restore, and snap animations while WM_NCCALCSIZE keeps
+  // the window cleanly frameless.
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_POPUP | WS_THICKFRAME | WS_SYSMENU |
-          WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       std::min<int>(work.right - width, work.left + Scale(origin.x, scale_factor)),
       std::min<int>(work.bottom - height, work.top + Scale(origin.y, scale_factor)),
       width, height,
@@ -181,8 +183,14 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   UpdateTheme(window);
+  BOOL disable_transitions = FALSE;
+  DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED,
+                        &disable_transitions, sizeof(disable_transitions));
   MARGINS shadow{0, 0, 0, 1};
   DwmExtendFrameIntoClientArea(window, &shadow);
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
   return OnCreate();
 }
 
@@ -216,9 +224,21 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
-    case WM_NCCALCSIZE:
-      // No separate caption. Windows still owns moving and resizing.
+    case WM_NCCALCSIZE: {
+      // Remove the native caption while keeping full DWM animations. When
+      // maximized, clamp the client rect to the monitor work area so the
+      // thickframe overhang is never clipped off-screen.
+      if (wparam == TRUE && IsZoomed(hwnd)) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO display{};
+        display.cbSize = sizeof(display);
+        if (GetMonitorInfo(monitor, &display)) {
+          params->rgrc[0] = display.rcWork;
+        }
+      }
       return 0;
+    }
     case WM_NCHITTEST:
       return ResizeHit(hwnd, lparam);
     case WM_GETMINMAXINFO: {

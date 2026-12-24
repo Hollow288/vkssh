@@ -28,6 +28,7 @@ class WinterCrown {
 
   void UpdateConfig(const WinterCrownConfig& config);
   void SyncBounds();
+  void HideCrown();
   void Destroy();
 
  private:
@@ -76,7 +77,6 @@ class WinterCrown {
   void StepAnimation();
   void RenderAndPresent();
   void UpdateTimerState();
-  void HideCrown();
 
   float NextRand();
   float RandRange(float lo, float hi);

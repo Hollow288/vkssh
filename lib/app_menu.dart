@@ -65,6 +65,11 @@ extension _AppMenu on _Desk {
   }
 
   KeyEventResult menuShortcut(KeyEvent event) {
+    if (entryMenuOverlay != null &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      if (event is KeyDownEvent) dismissEntryMenu();
+      return KeyEventResult.handled;
+    }
     if (openMenu?.isOpen == true &&
         event.logicalKey == LogicalKeyboardKey.escape) {
       if (event is KeyDownEvent) openMenu!.close();
@@ -137,6 +142,7 @@ extension _AppMenu on _Desk {
         openMenu = null;
       },
       builder: (context, controller, _) => trigger(() {
+        dismissEntryMenu();
         if (controller.isOpen) {
           controller.close();
         } else {

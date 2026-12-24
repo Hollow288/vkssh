@@ -149,33 +149,46 @@ extension _Settings on _Desk {
                 key: ValueKey(page),
                 padding: EdgeInsets.symmetric(vertical: padY, horizontal: padX),
                 children: [
-                  txt(navNames[page], fs: 18, bold: true),
-                  Divider(height: 46, color: line),
-                  if (page == 4)
-                    accounts()
-                  else if (page == 6)
-                    experimental()
-                  else if (p['known'].isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(28),
-                      child: Center(child: txt('暂无已信任的主机', c: muted)),
-                    )
-                  else
-                    for (final entry in (p['known'] as Map).entries)
-                      ListTile(
-                        leading: ico(L.shieldCheck, c: green),
-                        title: txt(entry.key),
-                        subtitle: SelectableText(
-                          entry.value,
-                          style: style(c: muted, face: font, fs: 12),
-                        ),
-                        trailing: btn(L.trash2, '移除指纹', () async {
-                          if (await confirm('移除指纹', '下次连接必须重新核验该主机。')) {
-                            p['known'].remove(entry.key);
-                            save(profileOnly: true);
-                          }
-                        }),
+                  if (page == 6 || page == 7)
+                    Align(
+                      alignment: Alignment.topLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 880),
+                        child: col([
+                          txt(navNames[page], fs: 18, bold: true),
+                          const SizedBox(height: 18),
+                          Divider(height: 1, color: line),
+                          if (page == 6) experimental() else general(),
+                        ]),
                       ),
+                    )
+                  else ...[
+                    txt(navNames[page], fs: 18, bold: true),
+                    Divider(height: 46, color: line),
+                    if (page == 4)
+                      accounts()
+                    else if (p['known'].isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Center(child: txt('暂无已信任的主机', c: muted)),
+                      )
+                    else
+                      for (final entry in (p['known'] as Map).entries)
+                        ListTile(
+                          leading: ico(L.shieldCheck, c: green),
+                          title: txt(entry.key),
+                          subtitle: SelectableText(
+                            entry.value,
+                            style: style(c: muted, face: font, fs: 12),
+                          ),
+                          trailing: btn(L.trash2, '移除指纹', () async {
+                            if (await confirm('移除指纹', '下次连接必须重新核验该主机。')) {
+                              p['known'].remove(entry.key);
+                              save(profileOnly: true);
+                            }
+                          }),
+                        ),
+                  ],
                 ],
               ),
       ),
@@ -384,11 +397,92 @@ extension _Settings on _Desk {
     ),
   ]);
 
-  Widget _winterSwitch(bool value, VoidCallback onTap) => Semantics(
-    toggled: value,
-    label: '冰雪特效',
+  Widget _settingRow({
+    required String title,
+    required String subtitle,
+    required Widget trailing,
+    bool enabled = true,
+  }) => AnimatedOpacity(
+    opacity: enabled ? 1.0 : 0.42,
+    duration: const Duration(milliseconds: 160),
+    child: IgnorePointer(
+      ignoring: !enabled,
+      child: Padding(
+        padding: EdgeInsets.symmetric(vertical: compact ? 13 : 16),
+        child: compact
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  txt(title, fs: 13.5, weight: FontWeight.w500),
+                  const SizedBox(height: 3),
+                  txt(subtitle, fs: 12, c: muted, lines: 2),
+                  const SizedBox(height: 10),
+                  Align(alignment: Alignment.centerLeft, child: trailing),
+                ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        txt(title, fs: 13.5, weight: FontWeight.w500),
+                        const SizedBox(height: 3),
+                        txt(subtitle, fs: 12, c: muted, lines: 2),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 24),
+                  Flexible(
+                    flex: 0,
+                    child: trailing,
+                  ),
+                ],
+              ),
+      ),
+    ),
+  );
+
+  Widget _settingActionButton(
+    String label,
+    VoidCallback? onTap, {
+    Key? key,
+    bool subtle = false,
+  }) => Material(
+    color: subtle
+        ? Colors.transparent
+        : ink.withValues(alpha: dark ? .09 : .06),
+    borderRadius: BorderRadius.circular(8),
     child: InkWell(
-      key: const ValueKey('winter-enabled'),
+      key: key,
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        height: 32,
+        padding: EdgeInsets.symmetric(horizontal: subtle ? 10 : 14),
+        alignment: Alignment.center,
+        child: txt(
+          label,
+          fs: 12.5,
+          c: subtle ? muted : ink,
+          weight: subtle ? FontWeight.w400 : FontWeight.w500,
+        ),
+      ),
+    ),
+  );
+
+  Widget _settingSwitch(
+    bool value,
+    VoidCallback onTap, {
+    required Key key,
+    required String label,
+  }) => Semantics(
+    toggled: value,
+    label: label,
+    child: InkWell(
+      key: key,
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
       child: AnimatedContainer(
@@ -423,100 +517,47 @@ extension _Settings on _Desk {
     ),
   );
 
-  Widget _winterChip({
-    required Key key,
-    required IconData icon,
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) => Expanded(
-    child: Material(
-      color: selected ? activeBg : inputFill,
-      shape: RoundedRectangleBorder(
-        borderRadius: radius,
-        side: BorderSide(color: selected ? green : line),
-      ),
-      child: InkWell(
-        key: key,
-        borderRadius: radius,
-        onTap: onTap,
-        child: SizedBox(
-          height: compact ? 38 : 34,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              ico(icon, c: selected ? green : muted, size: 15),
-              space(6),
-              Flexible(
-                child: txt(
-                  label,
-                  fs: 12.5,
-                  c: selected ? green : ink,
-                  bold: selected,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
-
-  Widget _winterSegmented({
-    required String title,
+  Widget _settingSegmented({
     required String keyPrefix,
     required Map<String, String> options,
     required String selected,
     required ValueChanged<String> onSelected,
-    bool enabled = true,
-  }) => AnimatedOpacity(
-    opacity: enabled ? 1.0 : 0.45,
-    duration: const Duration(milliseconds: 160),
-    child: IgnorePointer(
-      ignoring: !enabled,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          txt(title, fs: 12, c: muted),
-          const SizedBox(height: 6),
-          Container(
-            height: compact ? 38 : 34,
-            padding: const EdgeInsets.all(2),
-            decoration: BoxDecoration(
-              color: inputFill,
-              borderRadius: radius,
-              border: Border.all(color: line),
-            ),
-            child: Row(
-              children: [
-                for (final entry in options.entries)
-                  Expanded(
-                    child: Material(
-                      color: entry.key == selected
-                          ? activeBg
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(4),
-                      child: InkWell(
-                        key: ValueKey('$keyPrefix-${entry.key}'),
-                        borderRadius: BorderRadius.circular(4),
-                        onTap: () => onSelected(entry.key),
-                        child: Center(
-                          child: txt(
-                            entry.value,
-                            fs: 12,
-                            c: entry.key == selected ? green : muted,
-                            bold: entry.key == selected,
-                          ),
-                        ),
-                      ),
-                    ),
+    double? width,
+  }) => Container(
+    width: compact ? double.infinity : width,
+    height: 32,
+    padding: const EdgeInsets.all(2),
+    decoration: BoxDecoration(
+      color: ink.withValues(alpha: dark ? .07 : .05),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Row(
+      children: [
+        for (final entry in options.entries)
+          Expanded(
+            child: Material(
+              color: entry.key == selected ? paper : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+              elevation: entry.key == selected ? 0.5 : 0,
+              shadowColor: Colors.black.withValues(alpha: dark ? .35 : .10),
+              child: InkWell(
+                key: ValueKey('$keyPrefix-${entry.key}'),
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => onSelected(entry.key),
+                child: Center(
+                  child: txt(
+                    entry.value,
+                    fs: 12,
+                    c: entry.key == selected ? ink : muted,
+                    weight: entry.key == selected
+                        ? FontWeight.w500
+                        : FontWeight.w400,
                   ),
-              ],
+                ),
+              ),
             ),
           ),
-        ],
-      ),
+      ],
     ),
   );
 
@@ -525,110 +566,83 @@ extension _Settings on _Desk {
     final positionOpts = winterSnowPositionsFor(
       supportsOutside: supportsOutsideWinter,
     );
-    final posEnabled = w.snowdrift || w.snowfall;
+    final posEnabled = w.enabled && (w.snowdrift || w.snowfall);
     return col([
-      head(L.snowflake, '冰雪特效', [
-        txt(w.enabled ? '已开启' : '已关闭', fs: 12, c: w.enabled ? green : muted),
-        space(8),
-        _winterSwitch(
+      _settingRow(
+        title: '冰雪特效',
+        subtitle: '开启冬季落雪、积雪层与边角霜花效果，全层透传交互不影响操作',
+        trailing: _settingSwitch(
           w.enabled,
           () => updateWinter(w.copyWith(enabled: !w.enabled)),
-        ),
-      ]),
-      AnimatedOpacity(
-        opacity: w.enabled ? 1.0 : 0.46,
-        duration: const Duration(milliseconds: 180),
-        child: IgnorePointer(
-          ignoring: !w.enabled,
-          child: col([
-            Row(
-              children: [
-                _winterChip(
-                  key: const ValueKey('winter-snowfall'),
-                  icon: L.cloudSnow,
-                  label: '飘雪',
-                  selected: w.snowfall,
-                  onTap: () => updateWinter(w.copyWith(snowfall: !w.snowfall)),
-                ),
-                space(8),
-                _winterChip(
-                  key: const ValueKey('winter-snowdrift'),
-                  icon: L.mountainSnow,
-                  label: '顶部积雪',
-                  selected: w.snowdrift,
-                  onTap: () =>
-                      updateWinter(w.copyWith(snowdrift: !w.snowdrift)),
-                ),
-                space(8),
-                _winterChip(
-                  key: const ValueKey('winter-frost'),
-                  icon: L.snowflake,
-                  label: '边角冰冻',
-                  selected: w.frost,
-                  onTap: () => updateWinter(w.copyWith(frost: !w.frost)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (compact) ...[
-              _winterSegmented(
-                title: '效果强度',
-                keyPrefix: 'winter-intensity',
-                options: winterIntensityLabels,
-                selected: w.intensity,
-                onSelected: (v) => updateWinter(w.copyWith(intensity: v)),
-              ),
-              const SizedBox(height: 10),
-              _winterSegmented(
-                title: '积雪位置',
-                keyPrefix: 'winter-position',
-                options: positionOpts,
-                selected: w.snowPosition,
-                enabled: posEnabled,
-                onSelected: (v) => updateWinter(w.copyWith(snowPosition: v)),
-              ),
-            ] else
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    flex: 4,
-                    child: _winterSegmented(
-                      title: '效果强度',
-                      keyPrefix: 'winter-intensity',
-                      options: winterIntensityLabels,
-                      selected: w.intensity,
-                      onSelected: (v) =>
-                          updateWinter(w.copyWith(intensity: v)),
-                    ),
-                  ),
-                  space(10),
-                  Expanded(
-                    flex: supportsOutsideWinter ? 5 : 3,
-                    child: _winterSegmented(
-                      title: '积雪位置',
-                      keyPrefix: 'winter-position',
-                      options: positionOpts,
-                      selected: w.snowPosition,
-                      enabled: posEnabled,
-                      onSelected: (v) =>
-                          updateWinter(w.copyWith(snowPosition: v)),
-                    ),
-                  ),
-                ],
-              ),
-            const SizedBox(height: 10),
-            txt(
-              supportsOutsideWinter
-                  ? '「窗口外顶」会在窗口上方浮空飘雪并堆积积雪（最大化时自动切回顶沿），均透传交互。'
-                  : '顶部积雪与边角冰晶均透传交互，不影响窗口拖拽或终端输入。',
-              fs: 11.5,
-              c: muted,
-              lines: 2,
-            ),
-          ]),
+          key: const ValueKey('winter-enabled'),
+          label: '冰雪特效',
         ),
       ),
+      Divider(height: 1, color: line),
+      _settingRow(
+        title: '飘雪',
+        subtitle: '在顶部区域渲染柔和飘落的雪花，不影响终端文字阅读',
+        enabled: w.enabled,
+        trailing: _settingSwitch(
+          w.snowfall,
+          () => updateWinter(w.copyWith(snowfall: !w.snowfall)),
+          key: const ValueKey('winter-snowfall'),
+          label: '飘雪',
+        ),
+      ),
+      Divider(height: 1, color: line),
+      _settingRow(
+        title: '顶部积雪',
+        subtitle: '在窗口顶部生成自然起伏的积雪层，并随落雪轻微堆积',
+        enabled: w.enabled,
+        trailing: _settingSwitch(
+          w.snowdrift,
+          () => updateWinter(w.copyWith(snowdrift: !w.snowdrift)),
+          key: const ValueKey('winter-snowdrift'),
+          label: '顶部积雪',
+        ),
+      ),
+      Divider(height: 1, color: line),
+      _settingRow(
+        title: '边角冰冻',
+        subtitle: '在右上、左下与右下窗口边角渲染透明羽状冰晶霜花',
+        enabled: w.enabled,
+        trailing: _settingSwitch(
+          w.frost,
+          () => updateWinter(w.copyWith(frost: !w.frost)),
+          key: const ValueKey('winter-frost'),
+          label: '边角冰冻',
+        ),
+      ),
+      Divider(height: 1, color: line),
+      _settingRow(
+        title: '效果强度',
+        subtitle: '控制飘雪密度、积雪厚度与边角冰晶的覆盖范围',
+        enabled: w.enabled,
+        trailing: _settingSegmented(
+          keyPrefix: 'winter-intensity',
+          options: winterIntensityLabels,
+          selected: w.intensity,
+          onSelected: (v) => updateWinter(w.copyWith(intensity: v)),
+          width: 192,
+        ),
+      ),
+      Divider(height: 1, color: line),
+      _settingRow(
+        title: '积雪位置',
+        subtitle: supportsOutsideWinter
+            ? '「窗口外顶」会在窗口上方浮空飘雪并堆雪，最大化时自动切回顶沿'
+            : '选择积雪贴合窗口顶沿或顶栏下沿',
+        enabled: posEnabled,
+        trailing: _settingSegmented(
+          keyPrefix: 'winter-position',
+          options: positionOpts,
+          selected: w.snowPosition,
+          onSelected: (v) => updateWinter(w.copyWith(snowPosition: v)),
+          width: supportsOutsideWinter ? 246 : 168,
+        ),
+      ),
+      Divider(height: 1, color: line),
     ]);
   }
 
@@ -716,30 +730,84 @@ extension _Settings on _Desk {
     ]);
   }
 
-  Widget experimental() => Align(
-    alignment: Alignment.topLeft,
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 720),
-      child: col([
-        txt(
-          '探索中的界面与交互能力，按需开启，不影响核心连接与配置同步。',
-          c: muted,
-          fs: 12.5,
-          lines: 2,
+  Future<void> pickDownloadDir() async {
+    try {
+      final dest = core.supportsFolderPicker
+          ? await platform.invokeMethod<String>('openFolder')
+          : await ask('默认下载位置', '下载目录路径', initial: downloadDir);
+      if (!mounted || dest == null || dest.trim().isEmpty) return;
+      setDownloadDir(dest);
+    } catch (e) {
+      toast(e);
+    }
+  }
+
+  Future<void> editDownloadDir() async {
+    final dest = await ask('默认下载位置', '下载目录路径', initial: downloadDir);
+    if (!mounted || dest == null) return;
+    setDownloadDir(dest);
+  }
+
+  Widget general() {
+    final currentDir = downloadDir;
+    final hasCustom = customDownloadDir.isNotEmpty;
+    return col([
+      _settingRow(
+        title: '默认下载位置',
+        subtitle: '选择在 SFTP 页面与控制台底部文件窗口中右键下载的默认保存位置',
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: compact ? 220 : 340,
+              ),
+              child: Tooltip(
+                message: currentDir.isEmpty
+                    ? '点击手动输入路径'
+                    : '$currentDir（点击手动编辑）',
+                child: InkWell(
+                  key: const ValueKey('general-download-dir'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: editDownloadDir,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
+                    child: txt(
+                      currentDir.isEmpty ? '未配置' : currentDir,
+                      face: font,
+                      fs: 12.5,
+                      c: muted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            space(8),
+            _settingActionButton(
+              '更改',
+              pickDownloadDir,
+              key: const ValueKey('general-download-change'),
+            ),
+            if (hasCustom) ...[
+              space(4),
+              _settingActionButton(
+                '恢复默认',
+                () => setDownloadDir(null),
+                key: const ValueKey('general-download-reset'),
+                subtle: true,
+              ),
+            ],
+          ],
         ),
-        const SizedBox(height: 18),
-        Container(
-          padding: EdgeInsets.all(compact ? 14 : 18),
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: radius,
-            border: Border.all(color: line),
-          ),
-          child: appearanceWinterControls(),
-        ),
-      ]),
-    ),
-  );
+      ),
+      Divider(height: 1, color: line),
+    ]);
+  }
+
+  Widget experimental() => appearanceWinterControls();
 
   Widget appearancePage({required double padX, required double padY}) {
     return LayoutBuilder(

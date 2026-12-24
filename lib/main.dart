@@ -9,7 +9,8 @@ import 'dart:ui'
         Paragraph,
         ParagraphBuilder,
         ParagraphConstraints,
-        PlatformDispatcher;
+        PlatformDispatcher,
+        SemanticsRole;
 import 'dart:ui' as ui_image show ImageDescriptor, ImmutableBuffer, Image;
 import 'dart:ui' as ui_gfx show Gradient, PictureRecorder;
 import 'package:flutter/material.dart';
@@ -49,7 +50,7 @@ part 'winter.dart';
 
 typedef L = LucideIcons;
 const mono = 'JetBrains Mono';
-const navNames = ['主机', '代理', '快捷指令', '外观与字体', '账户与同步', '已知主机', '实验性'];
+const navNames = ['主机', '代理', '快捷指令', '外观与字体', '账户与同步', '已知主机', '实验性', '通用'];
 const navIcons = [
   L.server,
   L.route,
@@ -58,7 +59,9 @@ const navIcons = [
   L.cloud,
   L.shieldCheck,
   L.flaskConical,
+  L.settings,
 ];
+const settingsNavOrder = [7, 3, 4, 5, 6];
 const collections = ['hosts', 'proxies', 'items'];
 const gap = SizedBox(width: 8, height: 8);
 const radius = BorderRadius.all(Radius.circular(6));
@@ -326,6 +329,19 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
     ui['winter'] = next.toJson();
     save();
   }
+  String get defaultDownloadDir => core.defaultDownloadDirectory();
+  String get customDownloadDir => (ui['downloadDir'] as String?)?.trim() ?? '';
+  String get downloadDir =>
+      customDownloadDir.isNotEmpty ? customDownloadDir : defaultDownloadDir;
+  void setDownloadDir(String? dir) {
+    final trimmed = dir?.trim() ?? '';
+    if (trimmed.isEmpty || trimmed == defaultDownloadDir) {
+      ui.remove('downloadDir');
+    } else {
+      ui['downloadDir'] = trimmed;
+    }
+    save();
+  }
   bool compact = false, wide = false, maximized = false;
   double get editorWidth => MediaQuery.sizeOf(context).width >= 1450
       ? 370
@@ -363,6 +379,8 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   final Map<int, ({String source, Map<String, TransferJob> jobs})> dragOutRuns =
       {};
   MenuController? openMenu;
+  OverlayEntry? entryMenuOverlay;
+  Completer<String?>? entryMenuCompleter;
   bool exiting = false;
   AppLifecycleListener? exitListener;
   final tabScroll = ScrollController();
@@ -478,6 +496,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   }
 
   void go(int i) {
+    dismissEntryMenu();
     active = null;
     editOrigin = null;
     page = i;
@@ -502,6 +521,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
 
   @override
   void dispose() {
+    dismissEntryMenu();
     exitListener?.dispose();
     if (core.desktopWindow || Platform.isMacOS) {
       platform.setMethodCallHandler(null);
@@ -660,6 +680,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
       false;
   Future<bool> prepareExit() async {
     if (exiting) return false;
+    dismissEntryMenu();
     exiting = true;
     final wasTemporary = cloud.temporary;
     clearSessions();
@@ -691,10 +712,9 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   }
 
   Widget navigation() {
-    final startIndex = page < 3 ? 0 : 3;
-    final endIndex = page < 3 ? 3 : navNames.length;
+    final indices = page < 3 ? const [0, 1, 2] : settingsNavOrder;
     final buttons = [
-      for (int i = startIndex; i < endIndex; i++)
+      for (final i in indices)
         if (compact)
           Expanded(
             child: InkWell(
@@ -810,7 +830,9 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
         canPop: false,
         onPopInvokedWithResult: (did, _) {
           if (did) return;
-          if (openMenu?.isOpen == true) {
+          if (entryMenuOverlay != null) {
+            dismissEntryMenu();
+          } else if (openMenu?.isOpen == true) {
             openMenu!.close();
           } else if (draft != null) {
             finishEdit();

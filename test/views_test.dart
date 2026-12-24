@@ -1847,7 +1847,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         buttons: kSecondaryButton,
       );
       await tester.pumpAndSettle();
-      await tap(find.widgetWithText(PopupMenuItem<String>, '上传'));
+      await tap(find.widgetWithText(EntryMenuItem, '传输到右侧'));
       await tap(home);
       await tap(ftp);
       expect(engine.events, ['connect-$first']);
@@ -2141,7 +2141,11 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         if (settle) await tester.pumpAndSettle();
       }
 
-      Future<void> checkFileMenu(Finder file, String label) async {
+      Future<void> checkFileMenu(
+        Finder file,
+        String label, {
+        int expectedItems = 5,
+      }) async {
         final row = find
             .ancestor(of: file, matching: find.byType(Material))
             .first;
@@ -2156,12 +2160,12 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         await mouse.up();
         await tester.pumpAndSettle();
         expect(tester.widget<Material>(row).color, isNot(original));
-        final items = find.byType(PopupMenuItem<String>, skipOffstage: false);
-        expect(items, findsNWidgets(5));
+        final items = find.byType(EntryMenuItem, skipOffstage: false);
+        expect(items, findsNWidgets(expectedItems));
         // Context menus open to the right of the pointer when there is room.
         expect(tester.getRect(items.first).left, greaterThan(location.dx));
         expect(tester.getSize(items.first).height, lessThanOrEqualTo(34));
-        final rename = find.widgetWithText(PopupMenuItem<String>, '重命名');
+        final rename = find.widgetWithText(EntryMenuItem, '重命名');
         await mouse.moveTo(tester.getCenter(rename));
         await tester.pumpAndSettle();
         await shot(label);
@@ -2431,7 +2435,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
           for (final action in ['查看', '下载', '重命名', '删除']) {
             expect(find.byTooltip('$action README.md'), findsNothing);
           }
-          await checkFileMenu(file, 'sftp-file-menu');
+          await checkFileMenu(file, 'sftp-file-menu', expectedItems: 6);
           expect(find.textContaining('已选 1'), findsOneWidget);
         }
         await doubleTap(file);

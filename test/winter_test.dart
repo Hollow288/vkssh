@@ -433,6 +433,14 @@ void main() {
         () => _capturePng(tester, '$previewDir/05_appearance_scrollbar.png'),
       );
 
+      await tester.tap(find.text('通用'));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 33));
+      }
+      await tester.runAsync(
+        () => _capturePng(tester, '$previewDir/07_general_ui.png'),
+      );
+
       await tester.tap(find.text('实验性'));
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 33));

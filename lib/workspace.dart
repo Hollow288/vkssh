@@ -673,6 +673,7 @@ extension _Workspace on _Desk {
   }
 
   void selectSession(Session s) {
+    dismissEntryMenu();
     active = s;
     editOrigin = null;
     closeDraft(immediate: true);
@@ -694,6 +695,7 @@ extension _Workspace on _Desk {
   }
 
   void closeSession(Session s) {
+    dismissEntryMenu();
     final index = terminals.indexOf(s);
     if (index < 0) return;
     terminals.removeAt(index);
@@ -754,10 +756,12 @@ extension _Workspace on _Desk {
   }
 
   void disconnectTransfer(Session s) {
+    dismissEntryMenu();
     if (transfer == s && !sftpBusy) replaceTransfer(null);
   }
 
   void disconnectLeftTransfer() {
+    dismissEntryMenu();
     if (sftpBusy) return;
     if (leftTransfer != null) {
       leftTransfer!.close(core);
