@@ -484,8 +484,10 @@ void main() {
     },
   );
   test('release version comparison ignores the v prefix and suffix', () {
-    expect(compareReleaseVersions('v0.5.31', appVersion), greaterThan(0));
-    expect(compareReleaseVersions('0.5.10', 'v0.5.10'), 0);
+    final current = releaseVersionParts(appVersion)!;
+    final newer = 'v${current[0]}.${current[1]}.${current[2] + 1}';
+    expect(compareReleaseVersions(newer, appVersion), greaterThan(0));
+    expect(compareReleaseVersions('0.6.0', 'v0.6.0'), 0);
     expect(compareReleaseVersions('0.5.9', appVersion), lessThan(0));
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
     expect(releaseVersionParts('latest'), isNull);
@@ -577,9 +579,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     );
     await tester.pumpAndSettle();
     final desk = tester.state(find.byType(Desk)) as dynamic;
-    desk.updates.version = '0.5.31';
+    desk.updates.version = '0.6.1';
     desk.updates.url =
-        'https://github.com/Hollow288/vkssh/releases/tag/v0.5.31';
+        'https://github.com/Hollow288/vkssh/releases/tag/v0.6.1';
     desk.refresh();
     await tester.pump();
     final button = find.byKey(const ValueKey('update-notice'));
@@ -587,7 +589,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       of: button,
       matching: find.byIcon(L.circleArrowUp),
     );
-    final label = find.text('更新 v0.5.31');
+    final label = find.text('更新 v0.6.1');
     expect(button, findsOneWidget);
     expect(icon, findsOneWidget);
     expect(label, findsOneWidget);
