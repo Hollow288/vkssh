@@ -29,6 +29,8 @@ class FlutterWindow : public Win32Window {
  private:
   bool maximized_ = false;
   bool self_dragging_ = false;
+  bool first_frame_shown_ = false;
+  bool pending_activate_ = false;
   HWND drop_hwnd_ = nullptr;
   IDropTarget* drop_target_ = nullptr;
 

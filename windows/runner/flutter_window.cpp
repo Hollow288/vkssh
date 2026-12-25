@@ -7,6 +7,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include "file_drag.h"
+#include "single_instance.h"
 #include "utils.h"
 
 #include "flutter/generated_plugin_registrant.h"
@@ -264,8 +265,15 @@ bool FlutterWindow::OnCreate() {
     drop_hwnd_ = nullptr;
   }
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
+  AllowActivateMessageForWindow(GetHandle());
+
+  flutter_controller_->engine()->SetNextFrameCallback([this]() {
+    first_frame_shown_ = true;
     this->Show();
+    if (pending_activate_) {
+      pending_activate_ = false;
+      BringWindowToForeground(GetHandle());
+    }
     if (this->winter_crown_) {
       this->winter_crown_->SyncBounds();
     }
@@ -304,6 +312,19 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  const UINT activate_msg = ActivateInstanceMessage();
+  if (activate_msg != 0 && message == activate_msg) {
+    if (!first_frame_shown_) {
+      pending_activate_ = true;
+      return kActivateDeferred;
+    }
+    BringWindowToForeground(hwnd);
+    if (winter_crown_) {
+      winter_crown_->SyncBounds();
+    }
+    return kActivateHandled;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

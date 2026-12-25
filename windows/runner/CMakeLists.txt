@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "file_drag.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "single_instance.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "winter_crown.cpp"
