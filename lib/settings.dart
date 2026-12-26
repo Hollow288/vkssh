@@ -450,6 +450,7 @@ extension _Settings on _Desk {
     VoidCallback? onTap, {
     Key? key,
     bool subtle = false,
+    IconData? icon,
   }) => Material(
     color: subtle
         ? Colors.transparent
@@ -463,11 +464,20 @@ extension _Settings on _Desk {
         height: 32,
         padding: EdgeInsets.symmetric(horizontal: subtle ? 10 : 14),
         alignment: Alignment.center,
-        child: txt(
-          label,
-          fs: 12.5,
-          c: subtle ? muted : ink,
-          weight: subtle ? FontWeight.w400 : FontWeight.w500,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            txt(
+              label,
+              fs: 12.5,
+              c: subtle || onTap == null ? muted : ink,
+              weight: subtle ? FontWeight.w400 : FontWeight.w500,
+            ),
+            if (icon != null) ...[
+              space(6),
+              Icon(icon, size: 13, color: subtle || onTap == null ? muted : ink),
+            ],
+          ],
         ),
       ),
     ),
@@ -475,10 +485,11 @@ extension _Settings on _Desk {
 
   Widget _settingSwitch(
     bool value,
-    VoidCallback onTap, {
+    VoidCallback? onTap, {
     required Key key,
     required String label,
   }) => Semantics(
+    enabled: onTap != null,
     toggled: value,
     label: label,
     child: InkWell(
@@ -748,9 +759,34 @@ extension _Settings on _Desk {
     setDownloadDir(dest);
   }
 
+  Future<void> updateLaunchAtLogin({bool? enabled}) async {
+    if (launchAtLoginBusy) return;
+    launchAtLoginBusy = true;
+    refresh();
+    try {
+      launchAtLogin = await platform.invokeMethod<bool>(
+        enabled == null ? 'getLaunchAtLogin' : 'setLaunchAtLogin',
+        enabled,
+      );
+    } catch (e) {
+      if (enabled == null) {
+        launchAtLogin = null;
+      } else {
+        toast('设置开机自启失败 · $e');
+      }
+    } finally {
+      launchAtLoginBusy = false;
+      refresh();
+    }
+  }
+
   Widget general() {
     final currentDir = downloadDir;
     final hasCustom = customDownloadDir.isNotEmpty;
+    final startupUnavailable = launchAtLogin == null && !launchAtLoginBusy;
+    final updateBusy =
+        updates.checking || updates.downloading || updates.installing;
+    final checkStatus = updates.checkStatus;
     return col([
       _settingRow(
         title: '默认下载位置',
@@ -801,6 +837,48 @@ extension _Settings on _Desk {
               ),
             ],
           ],
+        ),
+      ),
+      Divider(height: 1, color: line),
+      if (supportsLaunchAtLogin) ...[
+        _settingRow(
+          title: '开机自启',
+          subtitle: startupUnavailable
+              ? '无法读取开机自启状态'
+              : '登录 Windows 后自动打开 vkssh',
+          trailing: startupUnavailable
+              ? _settingActionButton('重试', () => updateLaunchAtLogin())
+              : _settingSwitch(
+                  launchAtLogin ?? false,
+                  launchAtLoginBusy
+                      ? null
+                      : () =>
+                            updateLaunchAtLogin(enabled: launchAtLogin != true),
+                  key: const ValueKey('general-launch-at-login'),
+                  label: '开机自启',
+                ),
+        ),
+        Divider(height: 1, color: line),
+      ],
+      _settingRow(
+        title: '版本更新',
+        subtitle:
+            '当前版本 v$appVersion${checkStatus == null ? '' : ' · $checkStatus'}',
+        trailing: _settingActionButton(
+          updates.checking ? '检查中…' : '检查更新',
+          updateBusy ? null : () => checkForUpdates(manual: true),
+          key: const ValueKey('general-check-update'),
+        ),
+      ),
+      Divider(height: 1, color: line),
+      _settingRow(
+        title: 'GitHub 项目',
+        subtitle: 'github.com/$releaseRepository',
+        trailing: _settingActionButton(
+          '打开项目',
+          () => openUrlOrCopy(projectUrl, '项目地址'),
+          key: const ValueKey('general-open-project'),
+          icon: L.externalLink,
         ),
       ),
       Divider(height: 1, color: line),

@@ -326,6 +326,9 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   Color get activeBg => green.withValues(alpha: .11);
   String get font => ui['font'] ?? mono;
   double get size => (ui['size'] ?? (compact ? 13 : 14)).toDouble();
+  bool get supportsLaunchAtLogin => Platform.isWindows && core.desktopWindow;
+  bool? launchAtLogin;
+  bool launchAtLoginBusy = false;
   bool get supportsOutsideWinter => Platform.isWindows && core.desktopWindow;
   WinterConfig get winter =>
       WinterConfig.fromUi(ui, supportsOutside: supportsOutsideWinter);
@@ -510,6 +513,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
     query = '';
     creds = {};
     refresh();
+    if (i == 7 && supportsLaunchAtLogin) unawaited(updateLaunchAtLogin());
   }
 
   void clearSessions() {

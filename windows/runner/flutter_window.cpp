@@ -7,6 +7,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include "file_drag.h"
+#include "launch_at_login.h"
 #include "single_instance.h"
 #include "utils.h"
 
@@ -177,6 +178,30 @@ bool FlutterWindow::OnCreate() {
       }
       winter_crown_->UpdateConfig(cfg);
       result->Success();
+      return;
+    }
+    if (method == "getLaunchAtLogin" || method == "setLaunchAtLogin") {
+      bool enabled = false;
+      HRESULT status;
+      if (method == "setLaunchAtLogin") {
+        const auto* requested = call.arguments()
+                                    ? std::get_if<bool>(call.arguments())
+                                    : nullptr;
+        if (!requested) {
+          result->Error("startup", "Expected a boolean launch-at-login value");
+          return;
+        }
+        enabled = *requested;
+        status = SetLaunchAtLogin(enabled);
+      } else {
+        status = GetLaunchAtLogin(&enabled);
+      }
+      if (SUCCEEDED(status)) {
+        result->Success(flutter::EncodableValue(enabled));
+      } else {
+        result->Error("startup", "Unable to access the startup shortcut",
+                      flutter::EncodableValue(static_cast<int32_t>(status)));
+      }
       return;
     }
     if (method == "openFolder") {

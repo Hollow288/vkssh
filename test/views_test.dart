@@ -123,6 +123,39 @@ class Fixture extends Engine {
   });
 }
 
+class _SettingsEngine extends Engine {
+  String? openedUrl;
+
+  @override
+  Future<bool> openUrl(String url) async {
+    openedUrl = url;
+    return true;
+  }
+}
+
+Future<void> _openGeneralSettings(WidgetTester tester, Engine engine) async {
+  tester.view.physicalSize = const Size(1280, 720);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    DeskApp(
+      engine: engine,
+      seed: {
+        'people': [blank('本地')],
+        'ui': <String, dynamic>{},
+      },
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('通用'));
+  await tester.pumpAndSettle();
+}
+
 class _RecordingMessenger extends BinaryMessenger {
   final sent = <MethodCall>[];
   static const _codec = JSONMethodCodec();
@@ -246,6 +279,70 @@ void main() {
       );
     }
   });
+  testWidgets('launch at login uses the Windows shortcut state', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var enabled = true;
+    var rejectChange = false;
+    messenger.setMockMethodCallHandler(platform, (call) async {
+      switch (call.method) {
+        case 'getLaunchAtLogin':
+          return enabled;
+        case 'setLaunchAtLogin':
+          if (rejectChange) throw PlatformException(code: 'startup');
+          enabled = call.arguments as bool;
+          return enabled;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+
+    await _openGeneralSettings(tester, _SettingsEngine());
+    final toggle = find.byKey(const ValueKey('general-launch-at-login'));
+    bool? displayedValue() => tester
+        .widget<Semantics>(
+          find.ancestor(of: toggle, matching: find.byType(Semantics)).first,
+        )
+        .properties
+        .toggled;
+
+    expect(displayedValue(), isTrue);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(enabled, isFalse);
+    expect(displayedValue(), isFalse);
+
+    rejectChange = true;
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(displayedValue(), isFalse);
+    expect(find.textContaining('设置开机自启失败'), findsOneWidget);
+
+    enabled = true;
+    await tester.tap(find.text('外观与字体').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('通用'));
+    await tester.pumpAndSettle();
+    expect(displayedValue(), isTrue);
+  }, skip: !Platform.isWindows);
+
+  testWidgets('general settings opens GitHub and reports check failures', (
+    tester,
+  ) async {
+    final engine = _SettingsEngine();
+    await _openGeneralSettings(tester, engine);
+
+    await tester.tap(find.byKey(const ValueKey('general-open-project')));
+    expect(engine.openedUrl, 'https://github.com/Hollow288/vkssh');
+
+    // Widget tests return HTTP 400 for network requests.
+    await tester.tap(find.byKey(const ValueKey('general-check-update')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('当前版本 v$appVersion · 检查更新失败'), findsOneWidget);
+    expect(find.text('检查更新'), findsOneWidget);
+  });
+
   testWidgets('built-in themes switch live in appearance settings', (
     tester,
   ) async {

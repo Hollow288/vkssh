@@ -1,7 +1,8 @@
 part of 'main.dart';
 
-const appVersion = '0.6.2';
+const appVersion = '0.6.3';
 const releaseRepository = 'Hollow288/vkssh';
+const projectUrl = 'https://github.com/$releaseRepository';
 
 class UpdateState {
   HttpClient? client;
@@ -11,6 +12,7 @@ class UpdateState {
   bool downloading = false, installing = false;
   double? progress;
   String? version, url, packageUrl, packageName;
+  String? checkStatus;
 
   bool get available => version != null && url != null;
 
@@ -63,6 +65,8 @@ extension _Update on _Desk {
       ..connectionTimeout = const Duration(seconds: 10);
     updates.client = client;
     updates.checking = true;
+    updates.checkStatus = null;
+    refresh();
     try {
       final request = await client.getUrl(
         Uri.https(
@@ -121,15 +125,20 @@ extension _Update on _Desk {
           }
         }
         updates.dismissed = false;
+        updates.checkStatus = '发现新版 v${updates.version}';
       } else {
         updates.version = null;
         updates.url = null;
         updates.packageUrl = null;
         updates.packageName = null;
+        updates.checkStatus = '已是最新版本';
         if (manual) toast('当前已是最新版本 v$appVersion');
       }
     } catch (e) {
-      if (manual && mounted) toast('检查更新失败 · $e');
+      if (epoch == updates.generation && mounted) {
+        updates.checkStatus = '检查更新失败';
+        if (manual) toast('检查更新失败 · $e');
+      }
     } finally {
       client.close(force: true);
       if (epoch == updates.generation) {
@@ -157,9 +166,13 @@ extension _Update on _Desk {
   Future<void> openUpdatePage() async {
     final link = updates.url;
     if (link == null) return;
+    await openUrlOrCopy(link, '更新地址');
+  }
+
+  Future<void> openUrlOrCopy(String link, String label) async {
     if (await core.openUrl(link)) return;
     await Clipboard.setData(ClipboardData(text: link));
-    toast('更新地址已复制到剪贴板');
+    toast('$label已复制到剪贴板');
   }
 
   Future<void> installUpdate() async {
