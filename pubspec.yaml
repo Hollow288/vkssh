@@ -1,7 +1,7 @@
 name: vkssh
 description: Cross-platform SSH and SFTP client
 publish_to: none
-version: 0.6.4+40
+version: 0.6.5+41
 environment:
   sdk: ^3.10.0
 dependencies:
@@ -17,6 +17,8 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - scripts/update-portable.ps1
   fonts:
     - family: Inter
       fonts:

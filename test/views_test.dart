@@ -603,6 +603,36 @@ void main() {
     expect(releaseVersionParts('v1.2.3-beta.1'), [1, 2, 3]);
     expect(releaseVersionParts('latest'), isNull);
   });
+  test(
+    'Windows updates use MSI only from the registered install directory',
+    () {
+      const installed = r'C:\Program Files\vkssh\app';
+      expect(
+        windowsReleasePackageName(
+          'v0.7.3',
+          executable: r'c:\program files\vkssh\app\vkssh.exe',
+          installedDirectory: installed,
+        ),
+        'vkssh-Windows-x64-0.7.3.msi',
+      );
+      expect(
+        windowsReleasePackageName(
+          'v0.7.3',
+          executable: r'C:\Program Files\vkssh\app-portable\vkssh.exe',
+          installedDirectory: installed,
+        ),
+        'vkssh-Windows-x64-0.7.3.zip',
+      );
+      expect(
+        windowsReleasePackageName(
+          'v0.7.3',
+          executable: r'D:\Portable Apps\vkssh.exe',
+          installedDirectory: null,
+        ),
+        'vkssh-Windows-x64-0.7.3.zip',
+      );
+    },
+  );
   test('Windows argument quoting preserves spaces, quotes, and backslashes', () {
     expect(quoteWindowsArgument(''), '""');
     expect(quoteWindowsArgument('powershell.exe'), 'powershell.exe');

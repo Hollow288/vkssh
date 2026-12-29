@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.6.4';
+const appVersion = '0.6.5';
 const releaseRepository = 'Hollow288/vkssh';
 const projectUrl = 'https://github.com/$releaseRepository';
 const _androidUpdate = MethodChannel('dev.vkssh/android_update');
@@ -13,6 +13,7 @@ class UpdateState {
   bool downloading = false, installing = false;
   double? progress;
   String? version, url, packageUrl, packageName;
+  String? portablePackageSha256;
   String? cachedAndroidPackageUrl;
   String? checkStatus;
 
@@ -51,8 +52,27 @@ int compareReleaseVersions(String left, String right) {
   return 0;
 }
 
+String windowsReleasePackageName(
+  String tag, {
+  required String executable,
+  required String? installedDirectory,
+}) {
+  final version = tag.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
+  final installed =
+      installedDirectory != null &&
+      paths.windows.equals(
+        paths.windows.dirname(executable),
+        installedDirectory,
+      );
+  return 'vkssh-Windows-x64-$version.${installed ? 'msi' : 'zip'}';
+}
+
 extension _Update on _Desk {
   void beginUpdateChecks() {
+    final updateError = Platform.environment['VKSSH_PORTABLE_UPDATE_ERROR'];
+    if (Platform.isWindows && updateError != null) {
+      toast('便携版更新失败 · $updateError');
+    }
     unawaited(checkForUpdates());
     updates.timer = Timer.periodic(
       const Duration(hours: 6),
@@ -104,11 +124,21 @@ extension _Update on _Desk {
         throw '版本信息无效';
       }
       if (epoch != updates.generation || !mounted) return;
+      updates.packageUrl = null;
+      updates.packageName = null;
+      updates.portablePackageSha256 = null;
       if (compareReleaseVersions(tag, appVersion) > 0) {
+        final windowsPackage = Platform.isWindows
+            ? windowsReleasePackageName(
+                tag,
+                executable: File(
+                  Platform.resolvedExecutable,
+                ).resolveSymbolicLinksSync(),
+                installedDirectory: windowsMsiInstallDirectory(),
+              )
+            : null;
         updates.version = latest.join('.');
         updates.url = link;
-        updates.packageUrl = null;
-        updates.packageName = null;
         final assets = raw['assets'];
         if (assets is List) {
           for (final asset in assets) {
@@ -119,14 +149,18 @@ extension _Update on _Desk {
             final parsedDownload = Uri.tryParse(download);
             if (parsedDownload == null ||
                 !parsedDownload.isAbsolute ||
-                (core.supportsAndroidUpdates &&
-                    (parsedDownload.scheme != 'https' ||
-                        parsedDownload.host != 'github.com' ||
-                        !parsedDownload.path.startsWith(
-                          '/$releaseRepository/releases/download/',
-                        ))) ||
-                !_isInstallerForCurrentPlatform(name)) {
+                !_isUpdatePackage(name, parsedDownload, tag, windowsPackage)) {
               continue;
+            }
+            if (windowsPackage?.endsWith('.zip') == true) {
+              final digest = asset['digest'];
+              if (digest is! String ||
+                  !RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(digest)) {
+                continue;
+              }
+              updates.portablePackageSha256 = digest.substring(
+                'sha256:'.length,
+              );
             }
             updates.packageUrl = download;
             updates.packageName = name;
@@ -138,8 +172,6 @@ extension _Update on _Desk {
       } else {
         updates.version = null;
         updates.url = null;
-        updates.packageUrl = null;
-        updates.packageName = null;
         updates.checkStatus = '已是最新版本';
         if (manual) toast('当前已是最新版本 v$appVersion');
       }
@@ -158,16 +190,29 @@ extension _Update on _Desk {
     }
   }
 
-  bool _isInstallerForCurrentPlatform(String name) {
-    final lower = name.toLowerCase();
-    if (Platform.isWindows) {
-      return lower.contains('windows-x64') && lower.endsWith('.msi');
+  bool _isUpdatePackage(
+    String name,
+    Uri download,
+    String tag,
+    String? windowsPackage,
+  ) {
+    if (windowsPackage != null) {
+      return name == windowsPackage &&
+          download ==
+              Uri.https(
+                'github.com',
+                '/$releaseRepository/releases/download/$tag/$name',
+              );
     }
+    final lower = name.toLowerCase();
     if (Platform.isMacOS) {
       return lower.contains('macos-universal') && lower.endsWith('.dmg');
     }
     if (core.supportsAndroidUpdates) {
-      return lower.startsWith('vkssh-android-arm64-') &&
+      return download.scheme == 'https' &&
+          download.host == 'github.com' &&
+          download.path.startsWith('/$releaseRepository/releases/download/') &&
+          lower.startsWith('vkssh-android-arm64-') &&
           lower.endsWith('.apk');
     }
     return false;
@@ -188,6 +233,7 @@ extension _Update on _Desk {
   Future<void> installUpdate() async {
     if (updates.checking || updates.downloading || updates.installing) return;
     final download = updates.packageUrl;
+    final portableSha256 = updates.portablePackageSha256;
     final android = core.supportsAndroidUpdates;
     if (download == null || (!Platform.isWindows && !android)) {
       await openUpdatePage();
@@ -234,7 +280,11 @@ extension _Update on _Desk {
       updates.progress = android ? null : 1;
       refresh();
       if (windowsTemp != null) {
-        await _installWindowsMsi(file, windowsTemp);
+        if (portableSha256 == null) {
+          await _installWindowsMsi(file, windowsTemp);
+        } else {
+          await _installWindowsZip(file, windowsTemp, portableSha256);
+        }
       } else {
         if (widget.seed == null && !cloud.temporary) {
           await core.request('save', {'data': data});
@@ -324,6 +374,24 @@ extension _Update on _Desk {
     return File(full).existsSync() ? full : 'powershell.exe';
   }
 
+  Future<void> _installWindowsZip(
+    File zip,
+    Directory temp,
+    String sha256,
+  ) async {
+    final script = File(paths.join(temp.path, 'update-portable.ps1'));
+    final source = await rootBundle.load('scripts/update-portable.ps1');
+    await script.writeAsBytes(Uint8List.sublistView(source));
+    await _launchWindowsUpdater(script, temp, [
+      '-ZipPath',
+      zip.path,
+      '-AppPath',
+      Platform.resolvedExecutable,
+      '-Sha256',
+      sha256,
+    ]);
+  }
+
   Future<void> _installWindowsMsi(File msi, Directory temp) async {
     final executable = Platform.resolvedExecutable;
     final installDir = File(executable).parent.path;
@@ -389,51 +457,49 @@ if (Test-Path -LiteralPath $launchPath) {
 }
 Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
 ''');
+    await _launchWindowsUpdater(script, temp, [
+      '-MsiPath',
+      msi.path,
+      '-AppPath',
+      executable,
+      '-InstallDir',
+      installDir,
+      '-TempPath',
+      temp.path,
+      '-LogPath',
+      logPath,
+      '-MsiLogPath',
+      msiLogPath,
+    ]);
+  }
+
+  Future<void> _launchWindowsUpdater(
+    File script,
+    Directory temp,
+    List<String> arguments,
+  ) async {
     if (!await prepareExit()) {
-      updates.installing = false;
-      updates.progress = null;
-      refresh();
-      try {
-        await temp.delete(recursive: true);
-      } catch (_) {}
+      await temp.delete(recursive: true);
       return;
     }
     try {
-      launchWindowsHiddenProcess(
-        _windowsPowerShellPath(),
-        [
-          '-NoLogo',
-          '-NoProfile',
-          '-NonInteractive',
-          '-WindowStyle',
-          'Hidden',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          script.path,
-          '-ParentPid',
-          '$pid',
-          '-MsiPath',
-          msi.path,
-          '-AppPath',
-          executable,
-          '-InstallDir',
-          installDir,
-          '-TempPath',
-          temp.path,
-          '-LogPath',
-          logPath,
-          '-MsiLogPath',
-          msiLogPath,
-        ],
-        workingDirectory: Directory.systemTemp.path,
-      );
+      launchWindowsHiddenProcess(_windowsPowerShellPath(), [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        script.path,
+        '-ParentPid',
+        '$pid',
+        ...arguments,
+      ], workingDirectory: Directory.systemTemp.path);
       exit(0);
-    } catch (e) {
+    } catch (_) {
       exiting = false;
-      updates.installing = false;
-      updates.progress = null;
-      refresh();
       rethrow;
     }
   }
@@ -445,13 +511,14 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     }
     const pill = BorderRadius.all(Radius.circular(999));
     final busy = updates.downloading || updates.installing;
+    final portable = updates.portablePackageSha256 != null;
     final canAutoInstall = updates.packageUrl != null &&
         (Platform.isWindows || core.supportsAndroidUpdates);
     final percent = updates.progress == null
         ? null
         : (updates.progress! * 100).clamp(0, 100).round();
     final label = updates.installing
-        ? '安装中'
+        ? (portable ? '更新中' : '安装中')
         : updates.downloading
         ? (percent == null
               ? '下载中'
@@ -463,7 +530,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       message: busy
           ? '正在准备更新，请稍候'
           : canAutoInstall
-          ? '发现新版 v$version，点击自动下载并安装'
+          ? (portable
+                ? '发现新版 v$version，点击下载并更新便携版'
+                : '发现新版 v$version，点击自动下载并安装')
           : '发现新版 v$version，点击打开下载页',
       child: Material(
         color: blue.withValues(alpha: dark ? .15 : .11),

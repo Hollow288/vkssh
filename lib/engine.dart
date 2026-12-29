@@ -133,6 +133,58 @@ final _coTaskMemFree = _ole32
       'CoTaskMemFree',
     );
 
+final _regGetValue = DynamicLibrary.open('advapi32.dll')
+    .lookupFunction<
+      Int32 Function(
+        IntPtr,
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        Uint32,
+        Pointer<Uint32>,
+        Pointer<Void>,
+        Pointer<Uint32>,
+      ),
+      int Function(
+        int,
+        Pointer<Utf16>,
+        Pointer<Utf16>,
+        int,
+        Pointer<Uint32>,
+        Pointer<Void>,
+        Pointer<Uint32>,
+      )
+    >('RegGetValueW');
+
+String? windowsMsiInstallDirectory() {
+  if (!Platform.isWindows) return null;
+  const maxPath = 32768;
+  const stringValueIn64BitView = 0x00010002;
+  final key = r'Software\vkssh\Installer'.toNativeUtf16(allocator: calloc);
+  final name = 'InstallDir'.toNativeUtf16(allocator: calloc);
+  final value = calloc<Uint16>(maxPath);
+  final bytes = calloc<Uint32>()..value = maxPath * sizeOf<Uint16>();
+  try {
+    final status = _regGetValue(
+      0x80000002.toSigned(32), // HKEY_LOCAL_MACHINE
+      key,
+      name,
+      stringValueIn64BitView,
+      nullptr,
+      value.cast(),
+      bytes,
+    );
+    if (status == 2 || status == 3) return null; // No MSI registration.
+    if (status != 0) throw OSError('无法读取 vkssh 安装目录', status);
+    final directory = Directory(value.cast<Utf16>().toDartString());
+    return directory.existsSync() ? directory.resolveSymbolicLinksSync() : null;
+  } finally {
+    calloc.free(key);
+    calloc.free(name);
+    calloc.free(value);
+    calloc.free(bytes);
+  }
+}
+
 // Resolve the user's true Windows Desktop path via SHGetKnownFolderPath
 // (handles redirected / OneDrive Desktop folders cleanly).
 String? windowsDesktopDirectory() {
