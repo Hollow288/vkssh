@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart'
     show PointerScrollEvent, kSecondaryButton;
 import 'dart:convert';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -15,7 +16,8 @@ import 'package:xterm/xterm.dart'
         TerminalKey,
         TerminalMouseButton,
         TerminalMouseButtonState,
-        TerminalView;
+        TerminalView,
+        TerminalViewState;
 import 'package:vkssh/main.dart';
 import 'package:vkssh/engine.dart';
 
@@ -132,6 +134,18 @@ class _SettingsEngine extends Engine {
     return true;
   }
 }
+
+class _AndroidUpdateFixture extends Fixture {
+  @override
+  bool get supportsAndroidUpdates => true;
+
+  @override
+  Future<bool> openUrl(String url) async => throw StateError(
+    'Android update opened the release page instead of downloading the APK',
+  );
+}
+
+class _ReleaseHttpOverrides extends HttpOverrides {}
 
 Future<void> _openGeneralSettings(WidgetTester tester, Engine engine) async {
   tester.view.physicalSize = const Size(1280, 720);
@@ -704,6 +718,92 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     expect(find.text('下载中 65%'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+  testWidgets('Android update downloads before opening the installer and can retry', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final directory = Directory.systemTemp.createTempSync('vkssh-updater-test-');
+    final apk = File('${directory.path}${Platform.pathSeparator}update.apk');
+    final payload = utf8.encode('fixture APK');
+    var requests = 0;
+    final server = (await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        requests++;
+        request.response.contentLength = payload.length;
+        request.response.add(payload);
+        await request.response.close();
+      });
+      return server;
+    }))!;
+    addTearDown(() async {
+      await server.close(force: true);
+      directory.deleteSync(recursive: true);
+    });
+
+    const channel = MethodChannel('dev.vkssh/android_update');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var installCalls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'downloadPath') return apk.path;
+      if (call.method == 'install') {
+        installCalls++;
+        if (installCalls == 1) {
+          throw PlatformException(code: 'install_permission', message: '需要安装权限');
+        }
+        return null;
+      }
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await tester.pumpWidget(
+      DeskApp(
+        engine: _AndroidUpdateFixture()..desktop = false,
+        seed: {
+          'people': [blank('本地')],
+          'ui': <String, dynamic>{},
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final desk = tester.state(find.byType(Desk)) as dynamic;
+    desk.updates.version = '9.9.9';
+    desk.updates.url = 'https://github.com/Hollow288/vkssh/releases/tag/v9.9.9';
+    desk.updates.packageUrl = 'http://127.0.0.1:${server.port}/update.apk';
+    desk.refresh();
+    await tester.pump();
+
+    Future<void> tapUpdate() async {
+      final button = find.ancestor(
+        of: find.byKey(const ValueKey('update-notice')),
+        matching: find.byType(InkWell),
+      );
+      final onTap =
+          tester.widget<InkWell>(button.first).onTap as Future<void> Function();
+      await tester.runAsync(() async {
+        await HttpOverrides.runWithHttpOverrides(onTap, _ReleaseHttpOverrides());
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await tapUpdate();
+    expect(installCalls, 1);
+    expect(requests, 1);
+    expect(apk.readAsBytesSync(), payload);
+    expect(File('${apk.path}.part').existsSync(), isFalse);
+    expect(find.text('更新失败 · 需要安装权限'), findsOneWidget);
+
+    await tapUpdate();
+    expect(installCalls, 2);
+    expect(requests, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('keeps home cloud sync status beside the profile name on the left', (
     tester,
   ) async {
@@ -1351,6 +1451,103 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       }
     },
   );
+  testWidgets('Android keyboard Enter submits a command in a tmux pane', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final engine = Fixture()..desktop = false;
+    final profile = blank('本地');
+    profile['hosts'].add(<String, dynamic>{
+      'name': 'Android tmux',
+      'id': 'android-tmux',
+      'ip': '192.0.2.90',
+      'port': 22,
+      'user': 'root',
+      'auth': '密码',
+      'secret': 'fixture',
+      'proxy': 'direct',
+    });
+    await tester.pumpWidget(
+      DeskApp(
+        engine: engine,
+        seed: {
+          'people': [profile],
+          'ui': <String, dynamic>{},
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _doubleTapHost(
+      tester,
+      find.byKey(const ValueKey('record-android-tmux')),
+    );
+    engine.event!({'event': 'ready', 'sid': engine.sid});
+    engine.output('\x1b[?1049h');
+    await tester.pumpAndSettle();
+
+    final view = find.byType(TerminalView);
+    final state = tester.state<TerminalViewState>(view);
+    state.requestKeyboard();
+    await tester.pump();
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+
+    // xterm seeds the compact keyboard buffer with two spaces for backspace.
+    void commit(String text) {
+      tester.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: '  $text',
+          selection: TextSelection.collapsed(offset: 2 + text.length),
+        ),
+      );
+    }
+
+    commit('/clear');
+    await tester.pump();
+    expect(engine.writes, ['/clear']);
+    commit('\n');
+    await tester.pump();
+    expect(engine.writes, ['/clear', '\r']);
+    expect(
+      tester.widget<TerminalView>(view).keyboardType,
+      TextInputType.multiline,
+    );
+
+    commit('\r\n');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter, platform: 'android');
+    expect(engine.writes, ['/clear', '\r', '\r', '\r', '\r']);
+
+    engine.writes.clear();
+    await tester.sendKeyDownEvent(
+      LogicalKeyboardKey.controlLeft,
+      platform: 'android',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyJ, platform: 'android');
+    await tester.sendKeyUpEvent(
+      LogicalKeyboardKey.controlLeft,
+      platform: 'android',
+    );
+    expect(engine.writes, ['\n']);
+
+    final terminal = tester.widget<TerminalView>(view).terminal;
+    engine.writes.clear();
+    terminal.paste('\n');
+    terminal.setBracketedPasteMode(true);
+    terminal.paste('first\nsecond');
+    expect(engine.writes, ['\n', '\x1b[200~first\nsecond\x1b[201~']);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
   test('Mobile virtual modifier character transform works cleanly', () {
     expect(applyVirtualModifiers('c', ctrl: true, alt: false), '\x03');
     expect(applyVirtualModifiers(' ', ctrl: true, alt: false), '\x00');

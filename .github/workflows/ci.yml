@@ -218,48 +218,69 @@ jobs:
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           python3 -c "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); from distribution import distribution_core; distribution_core(Path('core/target/aarch64-linux-android/release/libdeskcore.so'), Path('android/app/src/main/jniLibs/arm64-v8a/libdeskcore.so'))"
 
-      - name: Configure optional Android release signing
+      - name: Configure Android release signing
+        if: github.ref_type == 'tag'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.jks
-            cat > android/key.properties <<EOF
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_SIGNING_CERT_SHA256; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing Android release signing configuration: $name"
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.jks
+          cat > android/key.properties <<EOF
           storePassword=${ANDROID_KEYSTORE_PASSWORD}
           keyPassword=${ANDROID_KEY_PASSWORD}
           keyAlias=${ANDROID_KEY_ALIAS}
           storeFile=release.jks
           EOF
-            echo "Configured Android release signing."
-          else
-            echo "No ANDROID_KEYSTORE_BASE64 secret set; falling back to debug signing."
-          fi
 
       - name: Build Android arm64 APK
         env:
           LABEL: ${{ steps.meta.outputs.label }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
           # Flutter creates local.properties and restores the wrapper on a clean checkout.
           flutter pub get
-          flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons
 
           mkdir -p dist
-          apk="dist/vkssh-Android-arm64-${LABEL}.apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons
+            apk="dist/vkssh-Android-arm64-${LABEL}.apk"
+            cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+
+            apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+            expected=$(printf '%s' "$ANDROID_SIGNING_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+            actual=$("$apksigner" verify --print-certs "$apk" \
+              | sed -nE 's/^(Signer #[0-9]+|V[0-9.]+ Signer( #[0-9]+)?:) certificate SHA-256 digest: ([[:xdigit:]]{64})$/\3/p' \
+              | tr '[:upper:]' '[:lower:]' | sort -u)
+            if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+              echo "::error::Android APK signing certificate does not match ANDROID_SIGNING_CERT_SHA256."
+              exit 1
+            fi
+          else
+            flutter build apk --debug --target-platform android-arm64 --no-tree-shake-icons
+            apk="dist/vkssh-Android-arm64-${LABEL}-debug.apk"
+            cp build/app/outputs/flutter-apk/app-debug.apk "$apk"
+          fi
           unzip -t "$apk" lib/arm64-v8a/libdeskcore.so
-          (cd dist && sha256sum "vkssh-Android-arm64-${LABEL}.apk" > SHA256-android.txt)
+          (cd dist && sha256sum "$(basename "$apk")" > SHA256-android.txt)
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
         with:
           name: android-arm64
           path: |
-            dist/vkssh-Android-arm64-${{ steps.meta.outputs.label }}.apk
+            dist/vkssh-Android-arm64-*.apk
             dist/SHA256-android.txt
           if-no-files-found: error
           retention-days: 14

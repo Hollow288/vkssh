@@ -786,6 +786,8 @@ extension _Settings on _Desk {
     final startupUnavailable = launchAtLogin == null && !launchAtLoginBusy;
     final updateBusy =
         updates.checking || updates.downloading || updates.installing;
+    final androidUpdateAvailable =
+        core.supportsAndroidUpdates && updates.packageUrl != null;
     final checkStatus = updates.checkStatus;
     return col([
       _settingRow(
@@ -864,10 +866,21 @@ extension _Settings on _Desk {
         title: '版本更新',
         subtitle:
             '当前版本 v$appVersion${checkStatus == null ? '' : ' · $checkStatus'}',
-        trailing: _settingActionButton(
-          updates.checking ? '检查中…' : '检查更新',
-          updateBusy ? null : () => checkForUpdates(manual: true),
-          key: const ValueKey('general-check-update'),
+        trailing: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _settingActionButton(
+              updates.checking ? '检查中…' : '检查更新',
+              updateBusy ? null : () => checkForUpdates(manual: true),
+              key: const ValueKey('general-check-update'),
+            ),
+            if (androidUpdateAvailable)
+              _settingActionButton(
+                updates.downloading ? '下载中…' : '下载并安装',
+                updateBusy ? null : installUpdate,
+              ),
+          ],
         ),
       ),
       Divider(height: 1, color: line),

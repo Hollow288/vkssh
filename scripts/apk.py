@@ -20,7 +20,12 @@ def run(*a):
  if cmd[0] in ('java','javac','keytool'):cmd[0]=str(Path(os.environ['JAVA_HOME'])/'bin'/(cmd[0]+'.exe'))
  subprocess.run(cmd,check=True)
 def compile_java():
- manifest=(app/'AndroidManifest.xml').read_text(encoding="utf-8-sig").replace('<manifest ', '<manifest package="dev.sshdesk.ssh_desk" android:versionCode="15" android:versionName="0.5.10" ').replace('android:name="${applicationName}"','android:extractNativeLibs="false"')
+ test_package = 'dev.sshdesk.ssh_desk.debug'
+ manifest = (app/'AndroidManifest.xml').read_text(encoding="utf-8-sig")
+ manifest = (manifest.replace('<manifest ', f'<manifest package="{test_package}" android:versionCode="15" android:versionName="0.5.10" ')
+     .replace('android:name="${applicationName}"', 'android:extractNativeLibs="false"')
+     .replace('${applicationId}', test_package)
+     .replace('android:name=".MainActivity"', 'android:name="dev.sshdesk.ssh_desk.MainActivity"'))
  (temp/'AndroidManifest.xml').write_text(manifest,encoding='utf-8')
  compiled=[];pkgs=[]
  for aar in jars.glob('*.aar'):

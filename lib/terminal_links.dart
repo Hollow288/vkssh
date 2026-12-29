@@ -48,6 +48,28 @@ class DeskTerminal extends Terminal {
   });
 
   @override
+  void textInput(String text) {
+    // Android IMEs can insert a newline for Enter. In tmux, a literal LF
+    // is Ctrl+J, which applications can handle differently from Enter.
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        (text == '\n' || text == '\r\n') &&
+        keyInput(TerminalKey.enter)) {
+      return;
+    }
+    super.textInput(text);
+  }
+
+  @override
+  void paste(String text) {
+    // xterm normally routes unbracketed paste through textInput.
+    if (bracketedPasteMode) {
+      super.paste(text);
+    } else {
+      super.textInput(text);
+    }
+  }
+
+  @override
   void writeChar(int char) {
     final mayWrap = buffer.cursorX >= viewWidth - 1;
     super.writeChar(char);

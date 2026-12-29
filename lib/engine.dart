@@ -358,6 +358,7 @@ class Engine {
   bool ownsStaging = false;
   bool get desktopWindow => Platform.isWindows;
   bool get supportsFolderPicker => Platform.isWindows || Platform.isMacOS;
+  bool get supportsAndroidUpdates => Platform.isAndroid;
   String defaultDownloadDirectory() {
     final override = downloadDir?.trim() ?? '';
     if (override.isNotEmpty) return override;

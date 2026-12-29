@@ -1,8 +1,9 @@
 part of 'main.dart';
 
-const appVersion = '0.6.3';
+const appVersion = '0.6.4';
 const releaseRepository = 'Hollow288/vkssh';
 const projectUrl = 'https://github.com/$releaseRepository';
+const _androidUpdate = MethodChannel('dev.vkssh/android_update');
 
 class UpdateState {
   HttpClient? client;
@@ -12,6 +13,7 @@ class UpdateState {
   bool downloading = false, installing = false;
   double? progress;
   String? version, url, packageUrl, packageName;
+  String? cachedAndroidPackageUrl;
   String? checkStatus;
 
   bool get available => version != null && url != null;
@@ -115,7 +117,14 @@ extension _Update on _Desk {
             final download = asset['browser_download_url'];
             if (name is! String || download is! String) continue;
             final parsedDownload = Uri.tryParse(download);
-            if (parsedDownload?.isAbsolute != true ||
+            if (parsedDownload == null ||
+                !parsedDownload.isAbsolute ||
+                (core.supportsAndroidUpdates &&
+                    (parsedDownload.scheme != 'https' ||
+                        parsedDownload.host != 'github.com' ||
+                        !parsedDownload.path.startsWith(
+                          '/$releaseRepository/releases/download/',
+                        ))) ||
                 !_isInstallerForCurrentPlatform(name)) {
               continue;
             }
@@ -157,8 +166,9 @@ extension _Update on _Desk {
     if (Platform.isMacOS) {
       return lower.contains('macos-universal') && lower.endsWith('.dmg');
     }
-    if (Platform.isAndroid) {
-      return lower.contains('android-arm64') && lower.endsWith('.apk');
+    if (core.supportsAndroidUpdates) {
+      return lower.startsWith('vkssh-android-arm64-') &&
+          lower.endsWith('.apk');
     }
     return false;
   }
@@ -176,46 +186,103 @@ extension _Update on _Desk {
   }
 
   Future<void> installUpdate() async {
+    if (updates.checking || updates.downloading || updates.installing) return;
     final download = updates.packageUrl;
-    if (download == null || !Platform.isWindows) {
+    final android = core.supportsAndroidUpdates;
+    if (download == null || (!Platform.isWindows && !android)) {
       await openUpdatePage();
       return;
     }
-    if (updates.downloading || updates.installing) return;
     final parsed = Uri.tryParse(download);
     if (parsed == null || !parsed.isAbsolute) {
       await openUpdatePage();
       return;
     }
-    final temp = await Directory.systemTemp.createTemp('vkssh-update-');
-    final name = (updates.packageName ?? 'vkssh-update.msi').replaceAll(
-      RegExp(r'[^A-Za-z0-9._-]'),
-      '_',
-    );
-    final file = File(paths.join(temp.path, name));
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15);
-    updates.client = client;
+    Directory? windowsTemp;
     updates.downloading = true;
     updates.progress = null;
+    updates.checkStatus = null;
     refresh();
     try {
-      final request = await client.getUrl(parsed);
+      final File file;
+      if (android) {
+        final path = await _androidUpdate.invokeMethod<String>('downloadPath');
+        if (path == null) throw '无法获取更新下载路径';
+        if (!mounted) return;
+        file = File(path);
+        if (updates.cachedAndroidPackageUrl != download || !await file.exists()) {
+          updates.cachedAndroidPackageUrl = null;
+          await _downloadUpdate(parsed, file);
+          updates.cachedAndroidPackageUrl = download;
+        }
+      } else {
+        windowsTemp = await Directory.systemTemp.createTemp('vkssh-update-');
+        final name = (updates.packageName ?? 'vkssh-update.msi').replaceAll(
+          RegExp(r'[^A-Za-z0-9._-]'),
+          '_',
+        );
+        file = File(paths.join(windowsTemp.path, name));
+        if (mounted) await _downloadUpdate(parsed, file);
+      }
+      if (!mounted) {
+        if (windowsTemp != null) await windowsTemp.delete(recursive: true);
+        return;
+      }
+
+      updates.downloading = false;
+      updates.installing = true;
+      updates.progress = android ? null : 1;
+      refresh();
+      if (windowsTemp != null) {
+        await _installWindowsMsi(file, windowsTemp);
+      } else {
+        if (widget.seed == null && !cloud.temporary) {
+          await core.request('save', {'data': data});
+        }
+        if (!mounted) return;
+        await _androidUpdate.invokeMethod<void>('install');
+      }
+    } catch (e) {
+      if (windowsTemp != null) {
+        try {
+          await windowsTemp.delete(recursive: true);
+        } on FileSystemException {
+          // The installer may already have removed the temporary directory.
+        }
+      }
+      if (e is PlatformException && e.code == 'invalid_update') {
+        updates.cachedAndroidPackageUrl = null;
+      }
+      final message = e is PlatformException ? e.message ?? e.code : e;
+      updates.checkStatus = '更新失败 · $message';
+      toast(updates.checkStatus!);
+    } finally {
+      updates.downloading = false;
+      updates.installing = false;
+      updates.progress = null;
+      refresh();
+    }
+  }
+
+  Future<void> _downloadUpdate(Uri uri, File file) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    final partial = File('${file.path}.part');
+    updates.client = client;
+    const timeout = Duration(seconds: 30);
+    try {
+      final request = await client.getUrl(uri);
       request.headers.set(HttpHeaders.acceptHeader, 'application/octet-stream');
       request.headers.set(HttpHeaders.userAgentHeader, 'vkssh/$appVersion');
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
-      );
-      if (response.statusCode != 200) {
+      final response = await request.close().timeout(timeout);
+      if (response.statusCode != HttpStatus.ok) {
         throw '下载失败 · HTTP ${response.statusCode}';
       }
       final total = response.contentLength;
       var received = 0;
-      final sink = file.openWrite();
+      final sink = partial.openWrite();
       try {
-        await for (final chunk in response.timeout(
-          const Duration(seconds: 30),
-        )) {
+        await for (final chunk in response.timeout(timeout)) {
           sink.add(chunk);
           received += chunk.length;
           if (total > 0) {
@@ -226,25 +293,17 @@ extension _Update on _Desk {
       } finally {
         await sink.close();
       }
-      if (received == 0 ||
-          (total > 0 && received != total) ||
-          !await file.exists()) {
+      if (received == 0 || (total > 0 && received != total)) {
         throw '下载文件不完整';
       }
-      updates.downloading = false;
-      updates.installing = true;
-      updates.progress = 1;
-      refresh();
-      await _installWindowsMsi(file, temp);
-    } catch (e) {
-      updates.downloading = false;
-      updates.installing = false;
-      updates.progress = null;
-      refresh();
+      await partial.rename(file.path);
+    } catch (_) {
       try {
-        await temp.delete(recursive: true);
-      } catch (_) {}
-      if (mounted) toast('自动更新失败 · $e');
+        await partial.delete();
+      } on FileSystemException {
+        // The request may have failed before opening the file.
+      }
+      rethrow;
     } finally {
       client.close(force: true);
       if (identical(updates.client, client)) {
@@ -386,7 +445,8 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     }
     const pill = BorderRadius.all(Radius.circular(999));
     final busy = updates.downloading || updates.installing;
-    final canAutoInstall = Platform.isWindows && updates.packageUrl != null;
+    final canAutoInstall = updates.packageUrl != null &&
+        (Platform.isWindows || core.supportsAndroidUpdates);
     final percent = updates.progress == null
         ? null
         : (updates.progress! * 100).clamp(0, 100).round();
@@ -411,7 +471,7 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         child: InkWell(
           borderRadius: pill,
           hoverColor: blue.withValues(alpha: dark ? .14 : .10),
-          onTap: busy
+          onTap: busy || updates.checking
               ? null
               : canAutoInstall
               ? installUpdate

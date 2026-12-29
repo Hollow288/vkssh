@@ -1690,6 +1690,10 @@ extension _Workspace on _Desk {
 
   Widget workspace(Session s) {
     if (s.ftp) return transferView(s);
+    // Let Android's text input deliver a newline to the terminal on Enter.
+    final keyboardType = defaultTargetPlatform == TargetPlatform.android
+        ? TextInputType.multiline
+        : TextInputType.text;
     final showSide = !compact && s.monitor;
     return Row(
       children: [
@@ -1815,8 +1819,7 @@ extension _Workspace on _Desk {
                                                         .keyboard,
                                                   ),
                                                 },
-                                                keyboardType:
-                                                    TextInputType.text,
+                                                keyboardType: keyboardType,
                                                 keyboardAppearance: dark
                                                     ? Brightness.dark
                                                     : Brightness.light,

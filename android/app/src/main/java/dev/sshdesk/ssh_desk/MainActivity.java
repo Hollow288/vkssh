@@ -19,6 +19,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 public class MainActivity extends FlutterActivity {
     private static final String ALIAS = "desk.local.v1";
+    private final ApkUpdater apkUpdater = new ApkUpdater(this);
     private MethodChannel.Result pending;
     private File source;
     private int readLimit;
@@ -62,6 +63,18 @@ public class MainActivity extends FlutterActivity {
     }
     @Override public void configureFlutterEngine(FlutterEngine engine){
         super.configureFlutterEngine(engine);
+        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "dev.vkssh/android_update")
+            .setMethodCallHandler((call, result) -> {
+                try {
+                    switch (call.method) {
+                        case "downloadPath": result.success(apkUpdater.downloadPath()); break;
+                        case "install": apkUpdater.install(result); break;
+                        default: result.notImplemented();
+                    }
+                } catch (IOException e) {
+                    result.error("update_file", e.getMessage(), null);
+                }
+            });
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"dev.vkssh/device").setMethodCallHandler((call,result)->{
             try{
                 if("storage".equals(call.method)){result.success(storage());return;}
@@ -101,6 +114,7 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onActivityResult(int request,int status,Intent data){
         super.onActivityResult(request,status,data);
+        apkUpdater.onActivityResult(request);
         if((request!=51&&request!=52&&request!=53)||pending==null)return;
         final MethodChannel.Result result=pending;pending=null;
         if(status!=Activity.RESULT_OK||data==null||data.getData()==null){result.success(null);return;}
