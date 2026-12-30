@@ -123,14 +123,57 @@ class ModifierState {
   }
 }
 
+const _usShiftMap = <String, String>{
+  '`': '~',
+  '1': '!',
+  '2': '@',
+  '3': '#',
+  '4': '\$',
+  '5': '%',
+  '6': '^',
+  '7': '&',
+  '8': '*',
+  '9': '(',
+  '0': ')',
+  '-': '_',
+  '=': '+',
+  '[': '{',
+  ']': '}',
+  '\\': '|',
+  ';': ':',
+  "'": '"',
+  ',': '<',
+  '.': '>',
+  '/': '?',
+};
+
 String? applyVirtualModifiers(
   String text, {
   required bool ctrl,
   required bool alt,
+  bool shift = false,
 }) {
-  if ((!ctrl && !alt) || text.length != 1) return null;
+  if ((!ctrl && !alt && !shift) || text.length != 1) return null;
+  if (text == '\r' || text == '\n') {
+    if (shift) {
+      final mod = 1 + 1 + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+      return '\x1b[13;${mod}u';
+    }
+    if (alt && !ctrl) return '\x1b\r';
+    return null;
+  }
+  if (text == '\t' && shift) {
+    return alt ? '\x1b\x1b[Z' : '\x1b[Z';
+  }
   final code = text.codeUnitAt(0);
   var out = text;
+  if (shift && !ctrl) {
+    if (code >= 97 && code <= 122) {
+      out = String.fromCharCode(code - 32);
+    } else {
+      out = _usShiftMap[text] ?? text;
+    }
+  }
   if (ctrl) {
     if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
       out = String.fromCharCode(code & 31);
@@ -167,16 +210,43 @@ class DeskInputHandler implements TerminalInputHandler {
     return v;
   }
 
+  static String _csiMod(bool shift, bool alt, bool ctrl) =>
+      '${1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0)}';
+
   @override
   String? call(TerminalKeyboardEvent event) {
     final vCtrl = session.ctrlMod.active;
     final vAlt = session.altMod.active;
-    if (!vCtrl && !vAlt) return defaultInputHandler.call(event);
+    final vShift = session.shiftMod.active;
+    if (!vCtrl && !vAlt && !vShift) return defaultInputHandler.call(event);
 
     final ctrl = event.ctrl || vCtrl;
     final alt = event.alt || vAlt;
-    final effective = event.copyWith(ctrl: ctrl, alt: alt);
-    var out = const KeytabInputHandler().call(effective);
+    final shift = event.shift || vShift;
+    final effective = event.copyWith(ctrl: ctrl, alt: alt, shift: shift);
+    final mod = _csiMod(shift, alt, ctrl);
+    String? out;
+    if (shift) {
+      out = switch (event.key) {
+        TerminalKey.tab => alt ? '\x1b\x1b[Z' : '\x1b[Z',
+        TerminalKey.enter || TerminalKey.returnKey => '\x1b[13;${mod}u',
+        TerminalKey.arrowUp => '\x1b[1;${mod}A',
+        TerminalKey.arrowDown => '\x1b[1;${mod}B',
+        TerminalKey.arrowRight => '\x1b[1;${mod}C',
+        TerminalKey.arrowLeft => '\x1b[1;${mod}D',
+        TerminalKey.home => '\x1b[1;${mod}H',
+        TerminalKey.end => '\x1b[1;${mod}F',
+        TerminalKey.pageUp => '\x1b[5;$mod~',
+        TerminalKey.pageDown => '\x1b[6;$mod~',
+        _ => null,
+      };
+    } else if (alt &&
+        !ctrl &&
+        (event.key == TerminalKey.enter ||
+            event.key == TerminalKey.returnKey)) {
+      out = '\x1b\r';
+    }
+    out ??= const KeytabInputHandler().call(effective);
     if (out == null) {
       final key = event.key;
       if (key.index >= TerminalKey.keyA.index &&
@@ -184,7 +254,7 @@ class DeskInputHandler implements TerminalInputHandler {
         final idx = key.index - TerminalKey.keyA.index;
         final ch = ctrl
             ? String.fromCharCode(idx + 1)
-            : String.fromCharCode((event.shift ? 65 : 97) + idx);
+            : String.fromCharCode((shift ? 65 : 97) + idx);
         out = alt ? '\x1b$ch' : ch;
       } else if (ctrl) {
         final mapped = switch (key) {
@@ -205,6 +275,7 @@ class DeskInputHandler implements TerminalInputHandler {
       var changed = false;
       if (vCtrl) changed |= session.ctrlMod.consume();
       if (vAlt) changed |= session.altMod.consume();
+      if (vShift) changed |= session.shiftMod.consume();
       if (changed) onChanged?.call();
     }
     return out;
@@ -339,6 +410,7 @@ class Session {
 
   final ctrlMod = ModifierState();
   final altMod = ModifierState();
+  final shiftMod = ModifierState();
   bool get ctrl => ctrlMod.active;
   String snippetFolder = '';
 
@@ -493,6 +565,7 @@ class Session {
         logical == LogicalKeyboardKey.process ||
         ctrlMod.active ||
         altMod.active ||
+        shiftMod.active ||
         ctrl ||
         alt ||
         meta ||
@@ -611,6 +684,7 @@ class Session {
     timer?.cancel();
     ctrlMod.reset();
     altMod.reset();
+    shiftMod.reset();
     shiftBypassPointers.clear();
     linkClickPointers.clear();
     clearSelectionOrigin();
@@ -855,6 +929,7 @@ extension _Workspace on _Desk {
         ? (left ? replaceLeftTransfer(h)! : replaceTransfer(h))
         : Session(++sessionId, h!, false);
     if (!ftp) {
+      if (compact) s.bottom = false;
       if (core.staging.isNotEmpty) {
         s.local = core.staging;
         unawaited(Directory(core.staging).create(recursive: true));
@@ -917,17 +992,20 @@ extension _Workspace on _Desk {
     s.term.onOutput = (text) {
       final fromKeyInput = s.inputHandler.takeKeyHandled();
       if (!s.ready || text.isEmpty) return;
-      if (!fromKeyInput && (s.ctrlMod.active || s.altMod.active)) {
+      if (!fromKeyInput &&
+          (s.ctrlMod.active || s.altMod.active || s.shiftMod.active)) {
         final modified = applyVirtualModifiers(
           text,
           ctrl: s.ctrlMod.active,
           alt: s.altMod.active,
+          shift: s.shiftMod.active,
         );
         if (modified != null) {
           text = modified;
           var changed = false;
           if (s.ctrlMod.active) changed |= s.ctrlMod.consume();
           if (s.altMod.active) changed |= s.altMod.consume();
+          if (s.shiftMod.active) changed |= s.shiftMod.consume();
           if (changed) refresh();
         }
       }
@@ -1102,6 +1180,7 @@ extension _Workspace on _Desk {
         s.reportColorScheme = false;
         s.ctrlMod.reset();
         s.altMod.reset();
+        s.shiftMod.reset();
     }
     refresh();
   }
@@ -1180,11 +1259,7 @@ extension _Workspace on _Desk {
       : a['folder']
       ? -1
       : 1;
-  Widget mobileKeyBar(
-    Session s, {
-    required bool showSummary,
-    required bool short,
-  }) {
+  Widget mobileKeyBar(Session s) {
     void keepKeyboard() {
       final state = s.terminalKey.currentState;
       if (state != null) {
@@ -1263,9 +1338,9 @@ extension _Workspace on _Desk {
             refresh();
           },
           child: Container(
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 30),
+            constraints: const BoxConstraints(minWidth: 38, minHeight: 30),
             margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 7),
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: bg,
@@ -1280,7 +1355,7 @@ extension _Workspace on _Desk {
       );
     }
 
-    // Keep Ctrl/Alt pinned outside SingleChildScrollView so holding a modifier
+    // Keep Ctrl/Alt/Shift pinned outside SingleChildScrollView so holding a modifier
     // never activates Scrollable's IgnorePointer and blocks multi-touch key taps.
     return Focus(
       canRequestFocus: false,
@@ -1290,13 +1365,9 @@ extension _Workspace on _Desk {
         child: Row(
           children: [
             space(4),
-            if (!showSummary) tool(L.activity, '监控', () => showMetrics(s)),
-            if (!short)
-              btn(L.panelBottom, '文件面板', () {
-                foldDock(s);
-              }, chosen: s.bottom),
             modifierKey('Ctrl', s.ctrlMod, const ValueKey('mobile-key-ctrl')),
             modifierKey('Alt', s.altMod, const ValueKey('mobile-key-alt')),
+            modifierKey('Shift', s.shiftMod, const ValueKey('mobile-key-shift')),
             Container(
               width: 1,
               height: 18,
@@ -1703,17 +1774,12 @@ extension _Workspace on _Desk {
             builder: (_, box) {
               final h = box.maxHeight;
               final short = h < 340;
-              final showSummary =
-                  compact &&
-                  !s.full &&
-                  h >= 500 &&
-                  MediaQuery.viewInsetsOf(context).bottom == 0;
               // Keep the address field mounted while the phone keyboard is up.
               final focusPath =
                   short && s.remoteBar.currentState?.editing == true;
               final showDock = (!short && s.bottom) || focusPath;
               final full = (s.full || focusPath) && showDock;
-              final available = h - (compact ? 40 : 0) - (showSummary ? 33 : 0);
+              final available = h - (compact ? 40 : 0);
               final maxHeight = math.max(145.0, available - 100);
               final panelHeight = !showDock
                   ? 0.0
@@ -1726,9 +1792,7 @@ extension _Workspace on _Desk {
                 children: [
                   Column(
                     children: [
-                      if (showSummary) summary(s),
-                      if (compact && !full && h > 86)
-                        mobileKeyBar(s, showSummary: showSummary, short: short),
+                      if (compact && !full && h > 86) mobileKeyBar(s),
                       if (!full)
                         Expanded(
                           child: ColoredBox(

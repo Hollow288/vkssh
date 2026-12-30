@@ -81,7 +81,7 @@ class Fixture extends Engine {
         1480000,
         620000,
       ][count % 7];
-      return 'cpu  ${100 + count * 100} 0 ${25 + count * 25} ${875 + count * 875} 0 0 0 0\n8388608 5354000\n104857600 34896609\n$up $down\nLinux 6.1.0-57-cloud-amd64 x86_64\n4\n${892800 + 3 * count}.5\n0.12 0.21 0.26\n 8.4 4572 nginx\n 2.8 6384 postgres\n 0.6 4802 sshd\n 0.2 22459 agent\n 0.1 0 rcu_preempt';
+      return 'cpu  ${100 + count * 100} 0 ${25 + count * 25} ${875 + count * 875} 0 0 0 0\n8388608 5354000 2097152 1572864\n104857600 34896609\n$up $down\nLinux 6.1.0-57-cloud-amd64 x86_64\n4\n${892800 + 3 * count}.5\n0.12 0.21 0.26\n 8.4 4572 nginx\n 2.8 6384 postgres\n 0.6 4802 sshd\n 0.2 22459 agent\n 0.1 0 rcu_preempt';
     }
     if (op == 'history') {
       historyRequests++;
@@ -1288,6 +1288,43 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     expect(stats.showDown, isFalse);
     stats.toggleTraffic(0);
     expect(stats.showUp, isTrue);
+
+    String sampleRaw(String memLine) =>
+        'cpu  100 0 25 875 0 0 0 0\n$memLine\n104857600 34896609\n1000 2000\nLinux 6.1 x86_64\n4\n892800.5\n0.12 0.21 0.26\n 8.4 4572 nginx';
+
+    stats.update(sampleRaw('8388608 5354000 2097152 1572864'), 12);
+    expect(stats.hasSwap, isTrue);
+    expect(stats.info[2], '0.5 / 2 GB');
+    expect(stats.percent(2), '25%');
+    expect(stats.load[2], closeTo(0.25, 1e-6));
+    expect(stats.info[3], '33.28 / 100 GB');
+    expect(stats.percent(3), '33%');
+
+    stats.update(sampleRaw('8388608 5354000 524288 393216'), 12);
+    expect(stats.hasSwap, isTrue);
+    expect(stats.info[2], '128 / 512 MB');
+    expect(stats.percent(2), '25%');
+
+    stats.update(sampleRaw('8388608 5354000 1048576 1048576'), 12);
+    expect(stats.hasSwap, isTrue);
+    expect(stats.info[2], '0 / 1 GB');
+    expect(stats.percent(2), '0%');
+
+    stats.update(sampleRaw('8388608 5354000 0 0'), 12);
+    expect(stats.hasSwap, isFalse);
+    expect(stats.info[2], '未启用');
+    expect(stats.percent(2), '—');
+    expect(stats.load[2], 0);
+
+    stats.update(sampleRaw('8388608 5354000'), 12);
+    expect(stats.hasSwap, isFalse);
+    expect(stats.info[2], '未启用');
+    expect(stats.percent(2), '—');
+
+    stats.update(sampleRaw('8388608 5354000 2097152 3000000'), 12);
+    expect(stats.hasSwap, isTrue);
+    expect(stats.load[2], 0);
+    expect(stats.percent(2), '0%');
   });
   test('OS vector icons parse cleanly and aliases normalize', () {
     expect(normalizeOsId('Ubuntu'), 'ubuntu');
@@ -1584,10 +1621,41 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
     expect(applyVirtualModifiers('[', ctrl: true, alt: false), '\x1b');
     expect(applyVirtualModifiers('b', ctrl: false, alt: true), '\x1bb');
     expect(applyVirtualModifiers('c', ctrl: true, alt: true), '\x1b\x03');
-    expect(applyVirtualModifiers('hello', ctrl: true, alt: false), isNull);
+    expect(
+      applyVirtualModifiers('a', ctrl: false, alt: false, shift: true),
+      'A',
+    );
+    expect(
+      applyVirtualModifiers('/', ctrl: false, alt: false, shift: true),
+      '?',
+    );
+    expect(
+      applyVirtualModifiers('a', ctrl: false, alt: true, shift: true),
+      '\x1bA',
+    );
+    expect(
+      applyVirtualModifiers('\r', ctrl: false, alt: false, shift: true),
+      '\x1b[13;2u',
+    );
+    expect(
+      applyVirtualModifiers('\n', ctrl: false, alt: false, shift: true),
+      '\x1b[13;2u',
+    );
+    expect(
+      applyVirtualModifiers('\r', ctrl: false, alt: true, shift: false),
+      '\x1b\r',
+    );
+    expect(
+      applyVirtualModifiers('\t', ctrl: false, alt: false, shift: true),
+      '\x1b[Z',
+    );
+    expect(
+      applyVirtualModifiers('hello', ctrl: true, alt: false, shift: true),
+      isNull,
+    );
   });
   testWidgets(
-    'Mobile terminal supports press-and-hold, sticky, and locked Ctrl/Alt',
+    'Mobile terminal supports press-and-hold, sticky, and locked Ctrl/Alt/Shift',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -1622,9 +1690,12 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
 
       final ctrlFinder = find.byKey(const ValueKey('mobile-key-ctrl'));
       final altFinder = find.byKey(const ValueKey('mobile-key-alt'));
+      final shiftFinder = find.byKey(const ValueKey('mobile-key-shift'));
       final tv = tester.widget<TerminalView>(find.byType(TerminalView));
       expect(ctrlFinder, findsOneWidget);
       expect(altFinder, findsOneWidget);
+      expect(shiftFinder, findsOneWidget);
+      expect(find.byKey(const ValueKey('dock-panel')), findsNothing);
 
       // 1. Hold Ctrl while pressing Left arrow and typing 'c', then release Ctrl.
       final holdCtrl = await tester.startGesture(tester.getCenter(ctrlFinder));
@@ -1698,6 +1769,57 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
       await holdAlt.up();
       await tester.pump();
       expect(engine.writes, ['\x1bb']);
+      engine.writes.clear();
+
+      // 6. Sticky Shift + Tab (Backtab) and Shift + Enter (CSI u), then plain keys.
+      await tester.tap(shiftFinder);
+      await tester.pump();
+      await tester.tap(find.text('Tab'));
+      await tester.pump();
+      await tester.tap(find.text('Tab'));
+      await tester.pump();
+      await tester.tap(shiftFinder);
+      await tester.pump();
+      tv.terminal.keyInput(TerminalKey.enter);
+      await tester.pump();
+      tv.terminal.keyInput(TerminalKey.enter);
+      await tester.pump();
+      expect(engine.writes, ['\x1b[Z', '\t', '\x1b[13;2u', '\r']);
+      engine.writes.clear();
+
+      // 7. Hold Shift + Arrow/nav/text works both outside and inside tmux alt screen.
+      final holdShift = await tester.startGesture(tester.getCenter(shiftFinder));
+      await tester.pump();
+      await tester.tap(find.byTooltip('arrowUp'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('arrowLeft'));
+      await tester.pump();
+      tv.terminal.textInput('a');
+      await tester.pump();
+      await holdShift.up();
+      await tester.pump();
+      expect(engine.writes, ['\x1b[1;2A', '\x1b[1;2D', 'A']);
+      engine.writes.clear();
+
+      // 8. Ctrl + Shift combo and tmux alt-screen Shift + PgUp/PgDown/Tab.
+      engine.output('\x1b[?1049h');
+      await tester.pump();
+      await tester.tap(ctrlFinder);
+      await tester.tap(shiftFinder);
+      await tester.pump();
+      await tester.tap(find.byTooltip('arrowLeft'));
+      await tester.pump();
+      final lockShift = await tester.startGesture(tester.getCenter(shiftFinder));
+      await tester.pump(const Duration(milliseconds: 500));
+      await lockShift.up();
+      await tester.pump();
+      tv.terminal.keyInput(TerminalKey.pageUp);
+      tv.terminal.keyInput(TerminalKey.pageDown);
+      tv.terminal.keyInput(TerminalKey.tab);
+      await tester.pump();
+      await tester.tap(shiftFinder);
+      await tester.pump();
+      expect(engine.writes, ['\x1b[1;6D', '\x1b[5;2~', '\x1b[6;2~', '\x1b[Z']);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(milliseconds: 400));
@@ -2837,7 +2959,24 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         await tester.ensureVisible(find.text('config'));
         await tester.pumpAndSettle();
       }
+      if (!engine.desktop) {
+        expect(find.byKey(const ValueKey('dock-panel')), findsNothing);
+        expect(find.byTooltip('监控'), findsOneWidget);
+        expect(find.byTooltip('文件面板'), findsOneWidget);
+        expect(find.byKey(const ValueKey('mobile-key-shift')), findsOneWidget);
+        expect(find.text('33%'), findsNothing);
+      }
       if (size.width == 320 || size.width == 390) {
+        await tap(find.byTooltip('监控'));
+        expect(find.text('Swap'), findsOneWidget);
+        expect(find.text('0.5 / 2 GB'), findsOneWidget);
+        expect(find.text('60 秒前'), findsNothing);
+        expect(find.text('现在'), findsNothing);
+        Navigator.of(tester.element(find.text('Swap'))).pop();
+        await tester.pumpAndSettle();
+
+        await tap(find.byTooltip('文件面板'));
+        expect(find.byKey(const ValueKey('dock-panel')), findsOneWidget);
         await tap(find.text('src'));
         tester.view.viewInsets = const FakeViewPadding(bottom: 265);
         await tester.pumpAndSettle();
@@ -2856,6 +2995,22 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
         final rail = find.byKey(const ValueKey('monitor-rail'));
         expect(
           find.descendant(of: rail, matching: find.byType(Scrollable)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: rail, matching: find.text('Swap')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: rail, matching: find.text('0.5 / 2 GB')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: rail, matching: find.text('60 秒前')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: rail, matching: find.text('现在')),
           findsNothing,
         );
         final last = find.text('rcu_preempt');

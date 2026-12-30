@@ -227,7 +227,7 @@ async fn service(conn: &Handle) -> Result<SftpSession> {
     Ok(SftpSession::new(ch.into_stream()).await?)
 }
 const MON: &str = r#"export LC_ALL=C; head -1 /proc/stat
-awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{print t,a}' /proc/meminfo
+awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END{printf "%.0f %.0f %.0f %.0f\n",t+0,a+0,st+0,sf+0}' /proc/meminfo
 df -Pk / | awk 'END{print $2,$3}'
 awk 'NR>2 && $1!="lo:"{r+=$2;t+=$10} END{printf "%.0f %.0f\n",t,r}' /proc/net/dev
 uname -srm; getconf _NPROCESSORS_ONLN; cut -d' ' -f1 /proc/uptime
@@ -1029,6 +1029,16 @@ mod tests {
         );
         assert_eq!(parse_os("Linux\n"), Some(("linux", "Linux".into())));
         assert_eq!(parse_os("Unknown command\n"), None);
+    }
+
+    #[test]
+    fn monitor_script_reads_memory_and_swap_from_meminfo() {
+        assert!(!MON.contains('\r'));
+        assert!(MON.contains("/^MemTotal:/"));
+        assert!(MON.contains("/^MemAvailable:/"));
+        assert!(MON.contains("/^SwapTotal:/"));
+        assert!(MON.contains("/^SwapFree:/"));
+        assert!(MON.contains(r#"printf "%.0f %.0f %.0f %.0f\n",t+0,a+0,st+0,sf+0"#));
     }
 
     #[test]

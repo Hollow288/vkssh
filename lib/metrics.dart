@@ -76,10 +76,11 @@ String formatTrafficTick(double mbps) {
 
 class ServerStats extends ChangeNotifier {
   bool memory = false, busy = false, showUp = true, showDown = true;
+  bool hasSwap = false;
   String os = '', uptime = '', averages = '', error = '';
   int? ms;
-  List<double> load = [0, 0, 0], previous = [];
-  List<String> info = ['—', '—', '—'];
+  List<double> load = [0, 0, 0, 0], previous = [];
+  List<String> info = ['—', '—', '—', '—'];
   List<ProcessSample> processes = [];
   final samples = <List<double>>[];
   void toggleTraffic(int i) {
@@ -91,7 +92,7 @@ class ServerStats extends ChangeNotifier {
     notifyListeners();
   }
   String percent(int i) {
-    if (previous.isEmpty) return '—';
+    if (previous.isEmpty || (i == 2 && !hasSwap)) return '—';
     final value = double.parse((load[i] * 100).toStringAsFixed(i == 0 ? 2 : 0));
     return '${value.toString().replaceFirst(RegExp(r'\.0$'), '')}%';
   }
@@ -113,7 +114,9 @@ class ServerStats extends ChangeNotifier {
         idle = cpu[3] + cpu[4],
         prev = previous;
     if (total <= 0 ||
+        mem.length < 2 ||
         mem[0] <= 0 ||
+        disk.length < 2 ||
         disk[0] <= 0 ||
         net.length < 2 ||
         ![...cpu, ...mem, ...disk, ...net, time].every((v) => v.isFinite)) {
@@ -126,6 +129,20 @@ class ServerStats extends ChangeNotifier {
     String gb(double v) => double.parse(
       (v / 1048576).toStringAsFixed(2),
     ).toString().replaceFirst(RegExp(r'\.0$'), '');
+    String mb(double v) => double.parse(
+      (v / 1024).toStringAsFixed(1),
+    ).toString().replaceFirst(RegExp(r'\.0$'), '');
+    final swapTotal = mem.length >= 4 ? mem[2] : 0.0;
+    final swapFree = mem.length >= 4 ? mem[3] : 0.0;
+    final swapEnabled = swapTotal > 0;
+    final swapUsed = swapEnabled
+        ? (swapTotal - swapFree).clamp(0.0, swapTotal).toDouble()
+        : 0.0;
+    final swapInfo = !swapEnabled
+        ? '未启用'
+        : swapTotal >= 1048576
+        ? '${gb(swapUsed)} / ${gb(swapTotal)} GB'
+        : '${mb(swapUsed)} / ${mb(swapTotal)} MB';
     final avg = numbers(7)
         .take(3)
         .map((v) => v.toString().replaceFirst(RegExp(r'\.0$'), ''))
@@ -144,10 +161,17 @@ class ServerStats extends ChangeNotifier {
     os = a[4];
     uptime = '${time ~/ 86400} 天 ${time ~/ 3600 % 24} 小时';
     averages = avg;
-    load = [usage, 1 - ratio(mem[1], mem[0]), ratio(disk[1], disk[0])];
+    hasSwap = swapEnabled;
+    load = [
+      usage,
+      1 - ratio(mem[1], mem[0]),
+      swapEnabled ? ratio(swapUsed, swapTotal) : 0.0,
+      ratio(disk[1], disk[0]),
+    ];
     info = [
       '${a[5]} 核',
       '${gb(mem[0] - mem[1])} / ${gb(mem[0])} GB',
+      swapInfo,
       '${gb(disk[1])} / ${gb(disk[0])} GB',
     ];
     if (prev.isNotEmpty && time > prev[4]) {
@@ -393,64 +417,6 @@ extension _Monitoring on _Desk {
     builder: (_) =>
         FractionallySizedBox(heightFactor: .82, child: metrics(s, sheet: true)),
   );
-  Widget summary(Session s) => ListenableBuilder(
-    listenable: s.metrics,
-    builder: (_, unused) {
-      final m = s.metrics;
-      return Material(
-        color: rail,
-        child: InkWell(
-          onTap: () => showMetrics(s),
-          child: Container(
-            height: 33,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(border: ruleBelow),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                for (final (i, icon) in [
-                  L.cpu,
-                  L.memoryStick,
-                  L.hardDrive,
-                ].indexed)
-                  Flexible(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ico(icon, size: 14),
-                        space(4),
-                        Flexible(
-                          child: txt(
-                            i == 0 && m.previous.isNotEmpty
-                                ? '${(100 * m.load.first).round()}%'
-                                : m.percent(i),
-                            fs: 11.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                for (int i = 0; i < 2; i++)
-                  Flexible(
-                    child: Builder(
-                      builder: (_) {
-                        final r = m.rateParts(i);
-                        return txt(
-                          '${i == 0 ? "↑" : "↓"}${r.value}${r.shortUnit}',
-                          c: i == 0 ? blue : green,
-                          fs: 11.5,
-                        );
-                      },
-                    ),
-                  ),
-                ico(L.chevronDown, size: 13),
-              ],
-            ),
-          ),
-        ),
-      );
-    },
-  );
 
   Widget metrics(Session s, {bool sheet = false}) => ListenableBuilder(
     listenable: s.metrics,
@@ -461,13 +427,13 @@ extension _Monitoring on _Desk {
         builder: (ctx, box) {
           // Only the mobile detail sheet scrolls. The chart takes the remaining
           // desktop height after the fixed rows and their gutters are laid out.
-          final height = box.maxHeight.clamp(520.0, 855.0);
+          final height = box.maxHeight.clamp(544.0, 855.0);
           final room = height - (m.error.isEmpty ? 0 : 24);
-          final dense = room < 726;
-          final tight = room < 595;
+          final dense = room < 746;
+          final tight = room < 615;
           final padding = dense
-              ? ((room - 500) / 8).floorToDouble().clamp(6.0, 13.0)
-              : 19.0;
+              ? ((room - 520) / 8).floorToDouble().clamp(6.0, 12.0)
+              : 18.0;
           final gutter = screen.width <= 1100
               ? 14.0
               : dense
@@ -497,23 +463,29 @@ extension _Monitoring on _Desk {
               ],
             ),
           );
+          final swapColor = dark
+              ? ansiColor('magenta', const Color(0xffb694f6))
+              : const Color(0xff8e63ce);
           Widget meter(int i) => Padding(
             padding: EdgeInsets.only(
               top: i == 0
                   ? 0
                   : tight
-                  ? 8
+                  ? 7
                   : dense
-                  ? 11
-                  : 16,
+                  ? 9
+                  : 13,
             ),
             child: Column(
               children: [
                 Row(
                   children: [
-                    ico([L.cpu, L.memoryStick, L.hardDrive][i], size: 15),
+                    ico(
+                      [L.cpu, L.memoryStick, L.arrowLeftRight, L.hardDrive][i],
+                      size: 15,
+                    ),
                     space(7),
-                    txt(['CPU', '内存', '磁盘'][i], fs: 12.5, bold: true),
+                    txt(['CPU', '内存', 'Swap', '磁盘'][i], fs: 12.5, bold: true),
                     space(7),
                     Expanded(
                       child: Tooltip(
@@ -532,11 +504,12 @@ extension _Monitoring on _Desk {
                   minHeight: 5,
                   borderRadius: BorderRadius.circular(2),
                   color: dark
-                      ? [green, blue, warn][i]
-                      : const [
-                          Color(0xff0f9e83),
-                          Color(0xff4983d6),
-                          Color(0xffdca044),
+                      ? [green, blue, swapColor, warn][i]
+                      : [
+                          const Color(0xff0f9e83),
+                          const Color(0xff4983d6),
+                          swapColor,
+                          const Color(0xffdca044),
                         ][i],
                 ),
               ],
@@ -750,7 +723,7 @@ extension _Monitoring on _Desk {
             fact('平均负载', m.averages),
             if (m.error.isNotEmpty) ...[gap, txt(m.error, c: warn, fs: 11.5)],
             divider(),
-            for (int i = 0; i < 3; i++) meter(i),
+            for (int i = 0; i < 4; i++) meter(i),
             divider(),
             Row(
               children: [
@@ -775,14 +748,6 @@ extension _Monitoring on _Desk {
                   child: chart,
                 ),
               ),
-            space(5),
-            Row(
-              children: [
-                txt('60 秒前', fs: 10.5, c: muted),
-                const Spacer(),
-                txt('现在', fs: 10.5, c: muted),
-              ],
-            ),
             divider(),
             Row(
               children: [

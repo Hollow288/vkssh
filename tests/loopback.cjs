@@ -48,8 +48,9 @@ const server=new Server({hostKeys:[privateKey]},c=>{
    if(meta.command.startsWith("bash -c '") && meta.command.includes("__desk_pwd"))return shell(a);
    if(scenario!=='tester')return require('./sftp_fixture.cjs')(c,a(),meta.command,scenario);
    assert(meta.command.includes('/proc/loadavg'));
+   assert(meta.command.includes('SwapTotal'));
    if(process.argv[2]!=='--keyboard')assert(meta.command.includes(monitors++ ? '--sort=-rss' : '--sort=-pcpu'));
-   const sh=a();sh.on("error",()=>{});sh.write("cpu  10 5 1 11 2\n512 256\n1024 500\n50 80\nLinux 6.1 x86_64\n2\n250.2\n0.25 0.30 0.10\n 1.7 7020 sshd\n");sh.exit(0);sh.end();
+   const sh=a();sh.on("error",()=>{});sh.write("cpu  10 5 1 11 2\n512 256 1024 768\n1024 500\n50 80\nLinux 6.1 x86_64\n2\n250.2\n0.25 0.30 0.10\n 1.7 7020 sshd\n");sh.exit(0);sh.end();
   });
   session.on("sftp",ac=>{
    const s=ac();s.on("error",()=>{});let end=false,data=Buffer.alloc(0);

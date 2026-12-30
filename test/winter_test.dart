@@ -31,7 +31,7 @@ class _WinterFixture extends Engine {
   Future<dynamic> request(String op, [J args = const {}]) async {
     if (op == 'monitor') {
       return 'cpu  320 0 80 3600 0 0 0 0\n'
-          '12247367 6343884\n'
+          '12247367 6343884 4194304 3145728\n'
           '123638644 63000000\n'
           '710656 2580480\n'
           'Linux 6.12.38+deb13-amd64 x86_64\n'

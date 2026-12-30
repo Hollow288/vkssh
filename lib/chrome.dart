@@ -425,7 +425,28 @@ extension _Chrome on _Desk {
                             hint: '切换会话',
                           ),
                         ),
-                        tool(L.folderOpen, '文件传输', () => start(null, true)),
+                        tool(
+                          L.activity,
+                          '监控',
+                          () => showMetrics(s),
+                          width: 32,
+                          sz: 17,
+                        ),
+                        tool(
+                          L.panelBottom,
+                          '文件面板',
+                          () => foldDock(s),
+                          c: s.bottom ? ink : muted,
+                          width: 32,
+                          sz: 17,
+                        ),
+                        tool(
+                          L.folderOpen,
+                          '文件传输',
+                          () => start(null, true),
+                          width: 32,
+                          sz: 17,
+                        ),
                       ],
                       if (updates.available && !updates.dismissed) ...[
                         space(4),
@@ -434,7 +455,7 @@ extension _Chrome on _Desk {
                       ],
                       menu(
                         SizedBox(
-                          width: 46,
+                          width: 44,
                           height: 40,
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -556,7 +577,11 @@ extension _Chrome on _Desk {
     s.beforeFocus = null;
     s.full = false;
     s.bottom = !s.bottom;
-    resumeInput(s);
+    if (compact && s.bottom) {
+      s.focus.unfocus();
+    } else {
+      resumeInput(s);
+    }
     refresh();
   }
 
