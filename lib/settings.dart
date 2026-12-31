@@ -737,9 +737,20 @@ extension _Settings on _Desk {
                     style: TextStyle(color: ansi.cyan),
                   ),
                 if (cmd == '')
-                  TextSpan(
-                    text: '▉',
-                    style: TextStyle(color: ansi.brightGreen),
+                  WidgetSpan(
+                    alignment: PlaceholderAlignment.middle,
+                    child: Container(
+                      key: const ValueKey('appearance-preview-cursor'),
+                      width: cursorShapeId == 'bar' ? 2.2 : size * 0.56,
+                      height: cursorShapeId == 'underline' ? 2.4 : size * 1.15,
+                      margin: cursorShapeId == 'underline'
+                          ? EdgeInsets.only(top: size * 0.9)
+                          : EdgeInsets.zero,
+                      decoration: BoxDecoration(
+                        color: ansi.brightGreen,
+                        borderRadius: BorderRadius.circular(1),
+                      ),
+                    ),
                   ),
               ],
             ],

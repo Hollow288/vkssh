@@ -759,6 +759,7 @@ class Session {
   late ByteConversionSink decoder;
   bool ready = false,
       everReady = false,
+      disconnectDismissed = false,
       files = false,
       monitor = true,
       bottom = true,
@@ -971,8 +972,9 @@ extension _Workspace on _Desk {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: paper,
-        title: txt('确认粘贴多行内容', fs: 15, bold: true),
+        backgroundColor: surface,
+        shape: const RoundedRectangleBorder(borderRadius: radius),
+        title: txt('确认粘贴多行内容', fs: 16, bold: true),
         content: SizedBox(
           width: compact ? 300 : 480,
           child: Column(
@@ -1013,15 +1015,19 @@ extension _Workspace on _Desk {
           ),
         ),
         actions: [
-          TextButton(
+          KeyedSubtree(
             key: const ValueKey('paste-guard-cancel'),
-            onPressed: () => Navigator.pop(ctx, false),
-            child: txt('取消', c: muted),
+            child: btn(L.x, '取消', () => Navigator.pop(ctx, false), text: true),
           ),
-          FilledButton(
+          KeyedSubtree(
             key: const ValueKey('paste-guard-confirm'),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('确认粘贴'),
+            child: btn(
+              L.check,
+              '确认粘贴',
+              () => Navigator.pop(ctx, true),
+              primary: true,
+              text: true,
+            ),
           ),
         ],
       ),
@@ -2307,13 +2313,14 @@ extension _Workspace on _Desk {
         borderRadius: BorderRadius.circular(5),
         onTap: onTap,
         child: Container(
-          width: 24,
-          height: 24,
+          width: 26,
+          height: 26,
+          alignment: Alignment.center,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(5),
             color: active ? green.withValues(alpha: .16) : Colors.transparent,
           ),
-          child: Icon(icon, size: 14, color: active ? green : muted),
+          child: Icon(icon, size: 15, color: active ? green : muted),
         ),
       ),
     );
@@ -2330,16 +2337,17 @@ extension _Workspace on _Desk {
           borderRadius: BorderRadius.circular(8),
           side: BorderSide(color: line),
         ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Icon(L.search, size: 14, color: muted),
-              space(6),
+              Icon(L.search, size: 15, color: muted),
+              space(8),
               SizedBox(
-                width: compact ? 130 : 190,
-                height: 26,
+                width: compact ? 136 : 196,
                 child: Focus(
                   onKeyEvent: (_, event) {
                     if (event is KeyDownEvent &&
@@ -2354,13 +2362,15 @@ extension _Workspace on _Desk {
                     key: const ValueKey('terminal-search-input'),
                     controller: search.controller,
                     focusNode: search.focus,
-                    style: style(fs: 12.5, c: ink),
+                    cursorColor: green,
+                    maxLines: 1,
+                    textAlignVertical: TextAlignVertical.center,
+                    style: style(fs: 13, c: ink),
                     decoration: InputDecoration(
-                      isDense: true,
+                      isCollapsed: true,
                       border: InputBorder.none,
                       hintText: '搜索终端内容',
-                      hintStyle: style(fs: 12.5, c: muted),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 5),
+                      hintStyle: style(fs: 13, c: muted),
                     ),
                     onChanged: (v) {
                       search.query = v;
@@ -2371,11 +2381,11 @@ extension _Workspace on _Desk {
                 ),
               ),
               if (counter.isNotEmpty) ...[
-                space(6),
+                space(8),
                 txt(
                   counter,
                   key: const ValueKey('terminal-search-count'),
-                  fs: 11.5,
+                  fs: 12,
                   face: font,
                   c: search.error != null ? red : muted,
                 ),
@@ -2404,7 +2414,9 @@ extension _Workspace on _Desk {
                   refresh();
                 },
               ),
-              space(2),
+              space(4),
+              Container(width: 1, height: 14, color: line),
+              space(4),
               toggleBtn(
                 key: const ValueKey('terminal-search-prev'),
                 icon: L.chevronUp,
@@ -2433,53 +2445,63 @@ extension _Workspace on _Desk {
     );
   }
 
-  Widget terminalDisconnectBanner(Session s) => Positioned(
-    left: 12,
-    right: 12,
-    top: s.search.open ? 48 : 8,
-    child: Align(
-      alignment: Alignment.topCenter,
-      child: Material(
-        key: const ValueKey('terminal-disconnect-banner'),
-        color: paper.withValues(alpha: 0.96),
-        elevation: 3,
-        shadowColor: Colors.black.withValues(alpha: dark ? .45 : .14),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: warn.withValues(alpha: .55)),
+  Widget compactDisconnectStrip(Session s) => Container(
+    key: const ValueKey('compact-disconnect-strip'),
+    height: 32,
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    decoration: BoxDecoration(
+      color: surface,
+      border: Border(top: BorderSide(color: line)),
+    ),
+    child: Row(
+      children: [
+        Container(
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: red),
         ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(L.wifiOff, size: 15, color: warn),
-              space(8),
-              Flexible(
-                child: txt(
-                  '连接已断开 · ${s.status}（终端内容已保留，可继续滚动与复制）',
-                  fs: 12.5,
-                  c: ink,
-                ),
-              ),
-              space(12),
-              _settingActionButton(
-                '重新连接',
-                () => reconnectSession(s),
-                key: const ValueKey('terminal-banner-reconnect'),
-                icon: L.refreshCw,
-              ),
-              space(4),
-              _settingActionButton(
-                '关闭',
-                () => closeSession(s),
-                key: const ValueKey('terminal-banner-close'),
-                subtle: true,
-              ),
-            ],
+        space(7),
+        Expanded(
+          child: txt(
+            s.status.isEmpty ? '连接已关闭' : s.status,
+            fs: 12,
+            c: red,
           ),
         ),
-      ),
+        Material(
+          color: green.withValues(alpha: dark ? .16 : .11),
+          borderRadius: BorderRadius.circular(4),
+          child: InkWell(
+            key: const ValueKey('status-bar-reconnect'),
+            borderRadius: BorderRadius.circular(4),
+            onTap: () => reconnectSession(s),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(L.refreshCw, size: 12, color: green),
+                  space(4),
+                  txt('重连', fs: 12, c: green, weight: FontWeight.w500),
+                ],
+              ),
+            ),
+          ),
+        ),
+        space(4),
+        InkWell(
+          key: const ValueKey('compact-disconnect-dismiss'),
+          borderRadius: BorderRadius.circular(4),
+          onTap: () {
+            s.disconnectDismissed = true;
+            refresh();
+          },
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Icon(L.x, size: 14, color: muted),
+          ),
+        ),
+      ],
     ),
   );
 
@@ -2571,50 +2593,63 @@ extension _Workspace on _Desk {
                                         child: ValueListenableBuilder<bool>(
                                           valueListenable: s.cursorBlinkVisible,
                                           builder: (_, blinkOn, _) {
-                                            final termTheme = blinkOn
+                                            // xterm 4.0 omits offset.dy when
+                                            // drawing verticalBar/underline
+                                            // cursors, misplacing them at row 0.
+                                            // Hide xterm's built-in cursor for
+                                            // non-block shapes and draw them in
+                                            // TerminalItalicOverlayPainter.
+                                            final hideBaseCursor =
+                                                !blinkOn ||
+                                                cursorType !=
+                                                    TerminalCursorType.block;
+                                            final hiddenCursorTheme =
+                                                TerminalTheme(
+                                                  cursor: Colors.transparent,
+                                                  selection:
+                                                      baseTheme.selection,
+                                                  foreground:
+                                                      baseTheme.foreground,
+                                                  background:
+                                                      baseTheme.background,
+                                                  black: baseTheme.black,
+                                                  white: baseTheme.white,
+                                                  red: baseTheme.red,
+                                                  green: baseTheme.green,
+                                                  yellow: baseTheme.yellow,
+                                                  blue: baseTheme.blue,
+                                                  magenta: baseTheme.magenta,
+                                                  cyan: baseTheme.cyan,
+                                                  brightBlack:
+                                                      baseTheme.brightBlack,
+                                                  brightRed:
+                                                      baseTheme.brightRed,
+                                                  brightGreen:
+                                                      baseTheme.brightGreen,
+                                                  brightYellow:
+                                                      baseTheme.brightYellow,
+                                                  brightBlue:
+                                                      baseTheme.brightBlue,
+                                                  brightMagenta:
+                                                      baseTheme.brightMagenta,
+                                                  brightCyan:
+                                                      baseTheme.brightCyan,
+                                                  brightWhite:
+                                                      baseTheme.brightWhite,
+                                                  searchHitBackground: baseTheme
+                                                      .searchHitBackground,
+                                                  searchHitBackgroundCurrent:
+                                                      baseTheme
+                                                          .searchHitBackgroundCurrent,
+                                                  searchHitForeground: baseTheme
+                                                      .searchHitForeground,
+                                                );
+                                            final viewTheme = hideBaseCursor
+                                                ? hiddenCursorTheme
+                                                : baseTheme;
+                                            final overlayTheme = blinkOn
                                                 ? baseTheme
-                                                : TerminalTheme(
-                                                    cursor: Colors.transparent,
-                                                    selection:
-                                                        baseTheme.selection,
-                                                    foreground:
-                                                        baseTheme.foreground,
-                                                    background:
-                                                        baseTheme.background,
-                                                    black: baseTheme.black,
-                                                    white: baseTheme.white,
-                                                    red: baseTheme.red,
-                                                    green: baseTheme.green,
-                                                    yellow: baseTheme.yellow,
-                                                    blue: baseTheme.blue,
-                                                    magenta: baseTheme.magenta,
-                                                    cyan: baseTheme.cyan,
-                                                    brightBlack:
-                                                        baseTheme.brightBlack,
-                                                    brightRed:
-                                                        baseTheme.brightRed,
-                                                    brightGreen:
-                                                        baseTheme.brightGreen,
-                                                    brightYellow:
-                                                        baseTheme.brightYellow,
-                                                    brightBlue:
-                                                        baseTheme.brightBlue,
-                                                    brightMagenta:
-                                                        baseTheme.brightMagenta,
-                                                    brightCyan:
-                                                        baseTheme.brightCyan,
-                                                    brightWhite:
-                                                        baseTheme.brightWhite,
-                                                    searchHitBackground:
-                                                        baseTheme
-                                                            .searchHitBackground,
-                                                    searchHitBackgroundCurrent:
-                                                        baseTheme
-                                                            .searchHitBackgroundCurrent,
-                                                    searchHitForeground:
-                                                        baseTheme
-                                                            .searchHitForeground,
-                                                  );
+                                                : hiddenCursorTheme;
                                             return Stack(
                                               fit: StackFit.expand,
                                               children: [
@@ -2655,6 +2690,8 @@ extension _Workspace on _Desk {
                                                         pasteTerminal(s),
                                                     shortcuts: const {},
                                                     readOnly: !s.ready,
+                                                    autoResize:
+                                                        s.ready || !s.everReady,
                                                     cursorType: cursorType,
                                                     keyboardType: keyboardType,
                                                     keyboardAppearance: dark
@@ -2662,7 +2699,7 @@ extension _Workspace on _Desk {
                                                         : Brightness.light,
                                                     autofocus: !compact,
                                                     backgroundOpacity: 0,
-                                                    theme: termTheme,
+                                                    theme: viewTheme,
                                                     padding: EdgeInsets.zero,
                                                     textStyle: termStyle,
                                                     deleteDetection: compact,
@@ -2679,7 +2716,7 @@ extension _Workspace on _Desk {
                                                             terminal: s.term,
                                                             terminalKey:
                                                                 s.terminalKey,
-                                                            theme: termTheme,
+                                                            theme: overlayTheme,
                                                             style: termStyle,
                                                             textScaler:
                                                                 textScaler,
@@ -2882,15 +2919,19 @@ extension _Workspace on _Desk {
                                             ),
                                           ),
                                         ),
-                                      )
-                                    else if (!s.ready && s.everReady)
-                                      terminalDisconnectBanner(s),
+                                      ),
                                   ],
                                 );
                               },
                             ),
                           ),
                         ),
+                      if (compact &&
+                          !full &&
+                          !s.ready &&
+                          s.everReady &&
+                          !s.disconnectDismissed)
+                        compactDisconnectStrip(s),
 
                       if (showDock)
                         SizedBox(
@@ -3989,59 +4030,73 @@ class TerminalItalicOverlayPainter extends CustomPainter {
         cursorCol >= 0 &&
         cursorCol < terminal.viewWidth) {
       final cursorLine = lines[cursorRow];
+      var cursorBg = theme.background;
+      var hasExplicitBg = false;
       if (cursorCol < cursorLine.length) {
         cursorLine.getCellData(cursorCol, cellData);
         final isInverse = (cellData.flags & CellFlags.inverse) != 0;
-        final cursorBg = isInverse
+        cursorBg = isInverse
             ? _resolveColor(cellData.foreground, theme.foreground)
             : _resolveColor(cellData.background, theme.background);
-        final hasExplicitBg =
+        hasExplicitBg =
             isInverse ||
             (cellData.background & CellColor.typeMask) != CellColor.normal;
-        final cursorOpaque = theme.cursor.withValues(alpha: 1.0);
-        final lowCursorContrast =
-            hasExplicitBg &&
-            terminalContrastRatio(cursorOpaque, cursorBg) < minCursorContrast;
-        if (cursorCellRepainted || lowCursorContrast) {
-          final cursorColor = lowCursorContrast
+      }
+      final cursorOpaque = theme.cursor.withValues(alpha: 1.0);
+      final lowCursorContrast =
+          hasExplicitBg &&
+          terminalContrastRatio(cursorOpaque, cursorBg) < minCursorContrast;
+      final isNonBlock = cursorType != TerminalCursorType.block;
+      if (isNonBlock || cursorCellRepainted || lowCursorContrast) {
+        final cursorOrigin = Offset(
+          origin.dx + cursorCol * cellWidth,
+          (cursorRow * cellHeight + origin.dy).truncateToDouble(),
+        );
+        final focused = focusNode?.hasFocus ?? true;
+        if (cursorType == TerminalCursorType.block) {
+          final blockColor = lowCursorContrast
               ? resolveContrastingForeground(cursorBg, theme).withValues(
                   alpha: theme.cursor.a > 0 ? theme.cursor.a : 0.45,
                 )
               : theme.cursor;
-          final cursorOrigin = Offset(
-            origin.dx + cursorCol * cellWidth,
-            (cursorRow * cellHeight + origin.dy).truncateToDouble(),
-          );
-          final focused = focusNode?.hasFocus ?? true;
           final paint = Paint()
-            ..color = cursorColor
-            ..strokeWidth = 1;
-          if (!focused) {
-            paint.style = PaintingStyle.stroke;
-            canvas.drawRect(cursorOrigin & cellSize, paint);
+            ..color = blockColor
+            ..strokeWidth = 1
+            ..style = focused ? PaintingStyle.fill : PaintingStyle.stroke;
+          canvas.drawRect(cursorOrigin & cellSize, paint);
+        } else {
+          final barBase = lowCursorContrast
+              ? resolveContrastingForeground(cursorBg, theme)
+              : cursorOpaque;
+          final paint = Paint()
+            ..color = barBase.withValues(alpha: focused ? 0.95 : 0.45)
+            ..style = PaintingStyle.fill;
+          if (cursorType == TerminalCursorType.verticalBar) {
+            canvas.drawRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromLTWH(
+                  cursorOrigin.dx,
+                  cursorOrigin.dy + 1,
+                  2.0,
+                  math.max(2.0, cellHeight - 2),
+                ),
+                const Radius.circular(0.8),
+              ),
+              paint,
+            );
           } else {
-            switch (cursorType) {
-              case TerminalCursorType.block:
-                paint.style = PaintingStyle.fill;
-                canvas.drawRect(cursorOrigin & cellSize, paint);
-              case TerminalCursorType.underline:
-                paint.strokeWidth = 2;
-                canvas.drawLine(
-                  Offset(cursorOrigin.dx, cursorOrigin.dy + cellHeight - 1),
-                  Offset(
-                    cursorOrigin.dx + cellWidth,
-                    cursorOrigin.dy + cellHeight - 1,
-                  ),
-                  paint,
-                );
-              case TerminalCursorType.verticalBar:
-                paint.strokeWidth = 2;
-                canvas.drawLine(
-                  Offset(cursorOrigin.dx + 1, cursorOrigin.dy),
-                  Offset(cursorOrigin.dx + 1, cursorOrigin.dy + cellHeight),
-                  paint,
-                );
-            }
+            canvas.drawRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromLTWH(
+                  cursorOrigin.dx,
+                  cursorOrigin.dy + cellHeight - 2.4,
+                  cellWidth,
+                  2.2,
+                ),
+                const Radius.circular(0.8),
+              ),
+              paint,
+            );
           }
         }
       }

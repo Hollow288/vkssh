@@ -402,7 +402,7 @@ extension _Monitoring on _Desk {
         m.update(raw, watch.elapsedMilliseconds);
       }
     } catch (_) {
-      if (sessions.contains(s)) m.failed();
+      if (sessions.contains(s) && s.ready) m.failed();
     } finally {
       m.busy = false;
     }
@@ -427,8 +427,10 @@ extension _Monitoring on _Desk {
         builder: (ctx, box) {
           // Only the mobile detail sheet scrolls. The chart takes the remaining
           // desktop height after the fixed rows and their gutters are laid out.
+          final offline = !s.ready && s.everReady;
+          final showError = !offline && m.error.isNotEmpty;
           final height = box.maxHeight.clamp(544.0, 855.0);
-          final room = height - (m.error.isEmpty ? 0 : 24);
+          final room = height - (showError ? 24 : 0);
           final dense = room < 746;
           final tight = room < 615;
           final padding = dense
@@ -448,75 +450,98 @@ extension _Monitoring on _Desk {
             'rail',
             dark ? const Color(0xff2e3238) : const Color(0xffdfe8eb),
           );
-          Widget fact(String label, String value) => Padding(
-            padding: EdgeInsets.only(top: dense ? 5 : 9),
-            child: Row(
-              children: [
-                txt(label, c: muted, fs: 12),
-                gap,
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: txt(value.isEmpty ? '—' : value, fs: 12),
+          final offlineTone = Color.lerp(muted, track, 0.35)!;
+          Widget fact(String label, String value) => Opacity(
+            opacity: offline ? 0.58 : 1.0,
+            child: Padding(
+              padding: EdgeInsets.only(top: dense ? 5 : 9),
+              child: Row(
+                children: [
+                  txt(label, c: muted, fs: 12),
+                  gap,
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: txt(
+                        value.isEmpty ? '—' : value,
+                        c: offline ? muted : ink,
+                        fs: 12,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           );
           final swapColor = dark
               ? ansiColor('magenta', const Color(0xffb694f6))
               : const Color(0xff8e63ce);
-          Widget meter(int i) => Padding(
-            padding: EdgeInsets.only(
-              top: i == 0
-                  ? 0
-                  : tight
-                  ? 7
-                  : dense
-                  ? 9
-                  : 13,
-            ),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    ico(
-                      [L.cpu, L.memoryStick, L.arrowLeftRight, L.hardDrive][i],
-                      size: 15,
-                    ),
-                    space(7),
-                    txt(['CPU', '内存', 'Swap', '磁盘'][i], fs: 12.5, bold: true),
-                    space(7),
-                    Expanded(
-                      child: Tooltip(
-                        message: m.info[i],
-                        child: txt(m.info[i], fs: 11, c: muted),
+          Widget meter(int i) => Opacity(
+            opacity: offline ? 0.50 : 1.0,
+            child: Padding(
+              padding: EdgeInsets.only(
+                top: i == 0
+                    ? 0
+                    : tight
+                    ? 7
+                    : dense
+                    ? 9
+                    : 13,
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      ico(
+                        [L.cpu, L.memoryStick, L.arrowLeftRight, L.hardDrive][i],
+                        size: 15,
                       ),
-                    ),
-                    space(3),
-                    txt(m.percent(i), fs: 12.5, bold: true),
-                  ],
-                ),
-                space(dense ? 6 : 8),
-                LinearProgressIndicator(
-                  value: m.load[i],
-                  backgroundColor: track,
-                  minHeight: 5,
-                  borderRadius: BorderRadius.circular(2),
-                  color: dark
-                      ? [green, blue, swapColor, warn][i]
-                      : [
-                          const Color(0xff0f9e83),
-                          const Color(0xff4983d6),
-                          swapColor,
-                          const Color(0xffdca044),
-                        ][i],
-                ),
-              ],
+                      space(7),
+                      txt(
+                        ['CPU', '内存', 'Swap', '磁盘'][i],
+                        fs: 12.5,
+                        bold: true,
+                        c: offline ? muted : ink,
+                      ),
+                      space(7),
+                      Expanded(
+                        child: Tooltip(
+                          message: m.info[i],
+                          child: txt(m.info[i], fs: 11, c: muted),
+                        ),
+                      ),
+                      space(3),
+                      txt(
+                        m.percent(i),
+                        fs: 12.5,
+                        bold: true,
+                        c: offline ? muted : ink,
+                      ),
+                    ],
+                  ),
+                  space(dense ? 6 : 8),
+                  LinearProgressIndicator(
+                    value: m.load[i],
+                    backgroundColor: track,
+                    minHeight: 5,
+                    borderRadius: BorderRadius.circular(2),
+                    color: offline
+                        ? offlineTone
+                        : dark
+                        ? [green, blue, swapColor, warn][i]
+                        : [
+                            const Color(0xff0f9e83),
+                            const Color(0xff4983d6),
+                            swapColor,
+                            const Color(0xffdca044),
+                          ][i],
+                  ),
+                ],
+              ),
             ),
           );
           Widget rate(int i) {
-            final c = i == 0 ? blue : green;
+            final c = offline ? muted : (i == 0 ? blue : green);
             final on = i == 0 ? m.showUp : m.showDown;
             final name = i == 0 ? '上传' : '下载';
             final r = m.rateParts(i);
@@ -536,7 +561,7 @@ extension _Monitoring on _Desk {
                         vertical: 2,
                       ),
                       child: Opacity(
-                        opacity: on ? 1 : .55,
+                        opacity: (on ? 1 : .55) * (offline ? 0.52 : 1.0),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.center,
@@ -594,19 +619,26 @@ extension _Monitoring on _Desk {
                 alignment: right ? Alignment.centerRight : Alignment.centerLeft,
                 child: Tooltip(
                   message: v,
-                  child: txt(v, fs: header ? 11 : 12, c: header ? muted : ink),
+                  child: txt(
+                    v,
+                    fs: header ? 11 : 12,
+                    c: header || offline ? muted : ink,
+                  ),
                 ),
               ),
             );
-            return Container(
-              height: procHeight,
-              decoration: header ? BoxDecoration(border: ruleBelow) : null,
-              child: Row(
-                children: [
-                  cell(name, 155, false),
-                  cell(cpu, 86, true),
-                  cell(mem, 100, true),
-                ],
+            return Opacity(
+              opacity: offline ? 0.52 : 1.0,
+              child: Container(
+                height: procHeight,
+                decoration: header ? BoxDecoration(border: ruleBelow) : null,
+                child: Row(
+                  children: [
+                    cell(name, 155, false),
+                    cell(cpu, 86, true),
+                    cell(mem, 100, true),
+                  ],
+                ),
               ),
             );
           }
@@ -626,18 +658,21 @@ extension _Monitoring on _Desk {
             gutter + (sheet ? 0 : 1),
             padding,
           );
-          final chart = CustomPaint(
-            painter: _Traffic(
-              [...m.samples],
-              blue,
-              green,
-              line,
-              muted,
-              dark,
-              m.showUp,
-              m.showDown,
+          final chart = Opacity(
+            opacity: offline ? 0.55 : 1.0,
+            child: CustomPaint(
+              painter: _Traffic(
+                [...m.samples],
+                offline ? offlineTone : blue,
+                offline ? offlineTone.withValues(alpha: 0.72) : green,
+                line,
+                muted,
+                dark,
+                m.showUp,
+                m.showDown,
+              ),
+              child: const SizedBox.expand(),
             ),
-            child: const SizedBox.expand(),
           );
           final osText = m.os.isNotEmpty ? m.os : s.osLabel;
           final children = <Widget>[
@@ -701,36 +736,65 @@ extension _Monitoring on _Desk {
                     ],
                   ),
                 ),
-                Tooltip(
-                  message: '监控请求往返耗时',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ico(L.signal, c: green, size: 14),
-                      space(5),
-                      txt(
-                        m.ms == null ? '—' : '${m.ms} ms',
-                        c: green,
-                        fs: 11.5,
-                        bold: true,
-                      ),
-                    ],
+                if (offline)
+                  Container(
+                    key: const ValueKey('monitor-offline-badge'),
+                    height: 20,
+                    padding: const EdgeInsets.symmetric(horizontal: 7),
+                    decoration: BoxDecoration(
+                      color: red.withValues(alpha: dark ? .15 : .10),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: red,
+                          ),
+                        ),
+                        space(5),
+                        txt('已离线', c: red, fs: 11.5, bold: true),
+                      ],
+                    ),
+                  )
+                else
+                  Tooltip(
+                    message: '监控请求往返耗时',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ico(L.signal, c: green, size: 14),
+                        space(5),
+                        txt(
+                          m.ms == null ? '—' : '${m.ms} ms',
+                          c: green,
+                          fs: 11.5,
+                          bold: true,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
               ],
             ),
             fact('运行时间', m.uptime),
             fact('平均负载', m.averages),
-            if (m.error.isNotEmpty) ...[gap, txt(m.error, c: warn, fs: 11.5)],
+            if (showError) ...[gap, txt(m.error, c: warn, fs: 11.5)],
             divider(),
             for (int i = 0; i < 4; i++) meter(i),
             divider(),
-            Row(
-              children: [
-                txt('网络流量', bold: true),
-                const Spacer(),
-                txt('合计', fs: 11.5, c: muted),
-              ],
+            Opacity(
+              opacity: offline ? 0.52 : 1.0,
+              child: Row(
+                children: [
+                  txt('网络流量', bold: true, c: offline ? muted : ink),
+                  const Spacer(),
+                  txt('合计', fs: 11.5, c: muted),
+                ],
+              ),
             ),
             space(dense ? 8 : 14),
             Row(
@@ -749,32 +813,38 @@ extension _Monitoring on _Desk {
                 ),
               ),
             divider(),
-            Row(
-              children: [
-                txt('活跃进程', bold: true),
-                const Spacer(),
-                Tooltip(
-                  message: m.memory ? '按 CPU 排序' : '按内存排序',
-                  child: InkWell(
-                    onTap: () {
-                      m.memory = !m.memory;
-                      refresh();
-                      sample(s);
-                    },
-                    child: SizedBox(
-                      height: sheet ? 32 : 20,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          txt(m.memory ? '内存' : 'CPU', fs: 11.5, c: muted),
-                          space(2),
-                          ico(m.memory ? L.chevronDown : L.chevronUp, size: 14),
-                        ],
+            Opacity(
+              opacity: offline ? 0.52 : 1.0,
+              child: Row(
+                children: [
+                  txt('活跃进程', bold: true, c: offline ? muted : ink),
+                  const Spacer(),
+                  Tooltip(
+                    message: m.memory ? '按 CPU 排序' : '按内存排序',
+                    child: InkWell(
+                      onTap: () {
+                        m.memory = !m.memory;
+                        refresh();
+                        sample(s);
+                      },
+                      child: SizedBox(
+                        height: sheet ? 32 : 20,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            txt(m.memory ? '内存' : 'CPU', fs: 11.5, c: muted),
+                            space(2),
+                            ico(
+                              m.memory ? L.chevronDown : L.chevronUp,
+                              size: 14,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             space(dense ? 4 : 7),
             process('进程名', 'CPU', '内存', header: true),

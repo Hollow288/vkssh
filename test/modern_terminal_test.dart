@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vkssh/engine.dart';
@@ -348,11 +350,18 @@ void main() {
       TerminalCursorType.block,
     );
 
-    // 7. Disconnect retains terminal output visible & copyable with top banner + in-place reconnect.
-    engine.event!({'event': 'closed', 'sid': engine.lastSid, 'reason': '连接已断开'});
+    // 7. Disconnect retains terminal output with zero overlay occlusion and shows
+    // status-bar pill + inline reconnect button, while monitor rail dims gray with red 已离线 badge.
+    engine.event!({'event': 'closed', 'sid': engine.lastSid, 'reason': '连接已关闭'});
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('terminal-disconnect-banner')), findsOneWidget);
+    expect(find.byKey(const ValueKey('status-bar-disconnected')), findsOneWidget);
+    expect(find.byKey(const ValueKey('status-bar-reconnect')), findsOneWidget);
+    expect(find.byKey(const ValueKey('monitor-offline-badge')), findsOneWidget);
+    expect(find.text('已离线'), findsOneWidget);
+    expect(find.textContaining('停更'), findsNothing);
+    expect(find.textContaining('快照'), findsNothing);
     final tv = tester.widget<TerminalView>(find.byType(TerminalView));
+    expect(tv.autoResize, isFalse);
     expect(tv.terminal.buffer.getText(), contains('BETA needle'));
     // Still selectable and copyable after disconnect!
     selectTerminalCellRange(
@@ -370,9 +379,9 @@ void main() {
     await tester.pump();
     expect(clipboardText, 'BETA');
 
-    // Reconnect button starts a fresh connection in-place.
+    // Reconnect button in status bar starts a fresh connection in-place.
     final connectsBefore = engine.connects.length;
-    await tester.tap(find.byKey(const ValueKey('terminal-banner-reconnect')));
+    await tester.tap(find.byKey(const ValueKey('status-bar-reconnect')));
     await tester.pump(const Duration(milliseconds: 200));
     expect(engine.connects.length, connectsBefore + 1);
 
@@ -453,5 +462,108 @@ void main() {
     expect(desk.ui['shortcuts'], isNull);
 
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Vertical bar and underline cursors render visibly at the actual cursor row (not row 0) and search bar centers text vertically', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final shape in ['bar', 'underline']) {
+      final engine = _ModernFixtureEngine();
+      final profile = blank('本地');
+      profile['hosts'].add(<String, dynamic>{
+        'name': 'Cursor $shape',
+        'id': 'cur-$shape',
+        'ip': '192.0.2.95',
+        'port': 22,
+        'user': 'root',
+        'auth': '密码',
+        'secret': 'fixture',
+        'proxy': 'direct',
+      });
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: boundaryKey,
+          child: DeskApp(
+            key: UniqueKey(),
+            engine: engine,
+            seed: {
+              'people': [profile],
+              'ui': <String, dynamic>{'theme': 'indigo', 'cursorShape': shape},
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _openHost(tester, engine, 'cur-$shape');
+
+      // Move cursor to row 3, col 4 (leave row 0..2 completely empty).
+      engine.output('\x1b[4;5H');
+      await tester.pump();
+
+      final viewState = tester.state<TerminalViewState>(
+        find.byType(TerminalView),
+      );
+      final render = viewState.renderTerminal;
+      final cellSize = render.cellSize;
+      final row3Origin = render.localToGlobal(
+        render.getOffset(const CellOffset(4, 3)),
+      );
+      final row0Origin = render.localToGlobal(
+        render.getOffset(const CellOffset(4, 0)),
+      );
+
+      final counts = await tester.runAsync(() async {
+        final boundary =
+            boundaryKey.currentContext!.findRenderObject()
+                as RenderRepaintBoundary;
+        final image = await boundary.toImage(pixelRatio: 1.0);
+        final byteData = await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        image.dispose();
+        final bytes = byteData!.buffer.asUint8List();
+        int countNonBg(Offset origin) {
+          final left = origin.dx.floor().clamp(0, 1279);
+          final top = origin.dy.floor().clamp(0, 719);
+          final right = (origin.dx + cellSize.width).ceil().clamp(left, 1280);
+          final bottom = (origin.dy + cellSize.height).ceil().clamp(top, 720);
+          var n = 0;
+          for (var y = top; y < bottom; y++) {
+            for (var x = left; x < right; x++) {
+              final i = (y * 1280 + x) * 4;
+              final c = Color.fromARGB(255, bytes[i], bytes[i + 1], bytes[i + 2]);
+              if (terminalContrastRatio(c, const Color(0xffedf0f8)) >= 3.0) {
+                n++;
+              }
+            }
+          }
+          return n;
+        }
+        return (row3: countNonBg(row3Origin), row0: countNonBg(row0Origin));
+      });
+
+      expect(counts!.row3, greaterThan(10), reason: '$shape cursor missing at row 3');
+      expect(counts.row0, 0, reason: '$shape cursor leaked to row 0');
+
+      if (shape == 'bar') {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft, platform: 'windows');
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft, platform: 'windows');
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF, platform: 'windows');
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft, platform: 'windows');
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft, platform: 'windows');
+        await tester.pumpAndSettle();
+        final barRect = tester.getRect(find.byKey(const ValueKey('terminal-search-bar')));
+        final inputRect = tester.getRect(find.byKey(const ValueKey('terminal-search-input')));
+        expect((barRect.center.dy - inputRect.center.dy).abs(), lessThanOrEqualTo(1.5));
+      }
+
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 }

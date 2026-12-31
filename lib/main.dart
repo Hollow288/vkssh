@@ -278,6 +278,12 @@ class DeskApp extends StatelessWidget {
       brightness: Brightness.light,
       colorSchemeSeed: const Color(0xff5256db),
       scaffoldBackgroundColor: const Color(0xfff7f8fc),
+      fontFamily: 'Inter',
+      fontFamilyFallback: [
+        if (!Platform.isWindows) 'Noto Sans SC',
+        if (Platform.isWindows) 'Microsoft YaHei UI',
+        'sans-serif',
+      ],
     ),
     home: Desk(seed: seed, engine: engine),
   );

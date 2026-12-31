@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-const appVersion = '0.7.0';
+const appVersion = '0.7.1';
 const releaseRepository = 'Hollow288/vkssh';
 const projectUrl = 'https://github.com/$releaseRepository';
 const _androidUpdate = MethodChannel('dev.vkssh/android_update');

@@ -592,6 +592,8 @@ extension _Chrome on _Desk {
     final address = connected
         ? '${s.host['user']}@${s.host['ip']}${s.host['port'] == 22 ? "" : ":${s.host['port']}"}'
         : '';
+    final disconnectedTerm =
+        s != null && !s.ftp && !s.ready && s.everReady;
     return Container(
       key: const ValueKey('status-bar'),
       height: 25,
@@ -603,13 +605,16 @@ extension _Chrome on _Desk {
       child: Row(
         children: [
           Expanded(
-            flex: 3,
             child: Row(
               children: [
                 ico(
                   connected ? L.shieldCheck : L.userRound,
                   size: 14,
-                  c: connected && s.ready ? green : muted,
+                  c: connected && s.ready
+                      ? green
+                      : disconnectedTerm
+                      ? red
+                      : muted,
                 ),
                 space(13),
                 Flexible(child: label(connected ? address : p['name'])),
@@ -650,18 +655,73 @@ extension _Chrome on _Desk {
               ],
             ),
           ),
-          Flexible(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: label(
-                s == null
-                    ? '${terminals.length} 个 SSH 会话'
-                    : s.ready
-                    ? '已连接'
-                    : s.status,
+          space(12),
+          if (disconnectedTerm) ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 220),
+              child: Container(
+                key: const ValueKey('status-bar-disconnected'),
+                height: 19,
+                padding: const EdgeInsets.symmetric(horizontal: 7),
+                decoration: BoxDecoration(
+                  color: red.withValues(alpha: dark ? .15 : .10),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: red,
+                      ),
+                    ),
+                    space(6),
+                    Flexible(
+                      child: txt(
+                        s.status.isEmpty ? '连接已关闭' : s.status,
+                        fs: 11.5,
+                        c: red,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
+            space(6),
+            Material(
+              color: green.withValues(alpha: dark ? .16 : .11),
+              borderRadius: BorderRadius.circular(4),
+              child: InkWell(
+                key: const ValueKey('status-bar-reconnect'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => reconnectSession(s),
+                child: Container(
+                  height: 19,
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                  alignment: Alignment.center,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(L.refreshCw, size: 11, color: green),
+                      space(4),
+                      txt('重连', fs: 11.5, c: green, weight: FontWeight.w500),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ] else
+            label(
+              s == null
+                  ? '${terminals.length} 个 SSH 会话'
+                  : s.ready
+                  ? '已连接'
+                  : s.status,
+            ),
           if (s != null && !s.ftp) ...[
             space(14),
             rule(11),
