@@ -70,6 +70,8 @@ class BuiltinTheme {
   final J palette;
 }
 
+const defaultThemeId = 'indigo';
+
 const builtinThemes = <BuiltinTheme>[
   BuiltinTheme(
     id: 'dark',

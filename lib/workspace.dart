@@ -346,18 +346,161 @@ class _ItalicSignal extends ChangeNotifier {
   void ping() => notifyListeners();
 }
 
+bool shouldConfirmTerminalPaste(String text, {required bool bracketedPaste}) {
+  final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  if (!normalized.contains('\n')) return false;
+  final trimmedEnd = normalized.replaceFirst(RegExp(r'\n+$'), '');
+  if (trimmedEnd.contains('\n')) return true;
+  return !bracketedPaste;
+}
+
+class TerminalSearchMatch {
+  const TerminalSearchMatch(this.segments);
+
+  final List<TerminalLinkSegment> segments;
+
+  int get firstRow => segments.first.row;
+  int get firstCol => segments.first.startCol;
+}
+
+({List<TerminalSearchMatch> matches, String? error}) searchTerminalBuffer(
+  Terminal term,
+  String query, {
+  bool caseSensitive = false,
+  bool useRegex = false,
+  int maxMatches = 2000,
+}) {
+  if (query.isEmpty) return (matches: const [], error: null);
+  RegExp pattern;
+  try {
+    pattern = RegExp(
+      useRegex ? query : RegExp.escape(query),
+      caseSensitive: caseSensitive,
+    );
+  } on FormatException catch (e) {
+    return (matches: const [], error: e.message);
+  }
+
+  final lines = term.buffer.lines;
+  final total = lines.length;
+  final viewWidth = term.viewWidth;
+  if (total == 0 || viewWidth <= 0) return (matches: const [], error: null);
+
+  final results = <TerminalSearchMatch>[];
+  var row = 0;
+  while (row < total && results.length < maxMatches) {
+    var endRow = row;
+    while (endRow + 1 < total && lines[endRow + 1].isWrapped) {
+      endRow++;
+    }
+    final text = StringBuffer();
+    final cellMap = <({int row, int col, int width})>[];
+    for (var r = row; r <= endRow; r++) {
+      final line = lines[r];
+      final limit = math.min(line.length, viewWidth);
+      final trimmed = math.min(line.getTrimmedLength(limit), limit);
+      for (var col = 0; col < trimmed;) {
+        final cp = line.getCodePoint(col);
+        final w = line.getWidth(col);
+        final step = w == 2 ? 2 : 1;
+        final ch = cp == 0 ? ' ' : String.fromCharCode(cp);
+        text.write(ch);
+        for (var u = 0; u < ch.length; u++) {
+          cellMap.add((row: r, col: col, width: step));
+        }
+        col += step;
+      }
+    }
+    final joined = text.toString();
+    if (joined.isNotEmpty) {
+      for (final m in pattern.allMatches(joined)) {
+        if (m.end <= m.start) continue;
+        final segments = <TerminalLinkSegment>[];
+        var segRow = -1;
+        var segStart = -1;
+        var segEnd = -1;
+        for (var i = m.start; i < m.end; i++) {
+          final info = cellMap[i];
+          final cellEnd = math.min(viewWidth, info.col + info.width);
+          if (info.row == segRow && info.col <= segEnd) {
+            if (cellEnd > segEnd) segEnd = cellEnd;
+          } else {
+            if (segRow >= 0 && segEnd > segStart) {
+              segments.add(
+                TerminalLinkSegment(
+                  row: segRow,
+                  startCol: segStart,
+                  endCol: segEnd,
+                ),
+              );
+            }
+            segRow = info.row;
+            segStart = info.col;
+            segEnd = cellEnd;
+          }
+        }
+        if (segRow >= 0 && segEnd > segStart) {
+          segments.add(
+            TerminalLinkSegment(
+              row: segRow,
+              startCol: segStart,
+              endCol: segEnd,
+            ),
+          );
+        }
+        if (segments.isNotEmpty) {
+          results.add(TerminalSearchMatch(segments));
+          if (results.length >= maxMatches) break;
+        }
+      }
+    }
+    row = endRow + 1;
+  }
+  return (matches: results, error: null);
+}
+
+class TerminalSearchState {
+  bool open = false;
+  String query = '';
+  bool caseSensitive = false;
+  bool useRegex = false;
+  String? error;
+  List<TerminalSearchMatch> matches = const [];
+  int currentIndex = -1;
+  final focus = FocusNode();
+  final controller = TextEditingController();
+  Timer? _refreshTimer;
+
+  void scheduleRefresh(VoidCallback run) {
+    if (!open || query.isEmpty) return;
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer(const Duration(milliseconds: 160), run);
+  }
+
+  void cancelRefresh() {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
+  }
+
+  void dispose() {
+    cancelRefresh();
+    focus.dispose();
+    controller.dispose();
+  }
+}
+
 class Session {
-  Session(this.id, this.host, this.ftp) {
+  Session(this.id, this.host, this.ftp, {int maxLines = 10000}) {
     inputHandler = DeskInputHandler(this);
     term = DeskTerminal(
-      maxLines: 5000,
+      maxLines: maxLines,
       inputHandler: inputHandler,
       mouseHandler: DeskMouseHandler(shouldBypass: () => isMouseBypassed),
     );
     term.addListener(_onTerminalMutated);
     scroll.addListener(_onTerminalMutated);
     controller.addListener(italicRepaint.ping);
-    focus.addListener(italicRepaint.ping);
+    focus.addListener(_onFocusChanged);
     hoveredLink.addListener(italicRepaint.ping);
   }
   final int id;
@@ -375,12 +518,49 @@ class Session {
   final italicRepaint = _ItalicSignal();
   final linkTracker = TerminalLinkTracker();
   final hoveredLink = ValueNotifier<TerminalLinkMatch?>(null);
+  final cursorBlinkVisible = ValueNotifier<bool>(true);
+  final search = TerminalSearchState();
+  TermSink? termSink;
+  Timer? _blinkTimer;
+  VoidCallback? onFocusChanged;
+  VoidCallback? onSearchNeedsRefresh;
   final Set<int> shiftBypassPointers = {};
   final Set<int> linkClickPointers = {};
   bool get isMouseBypassed =>
       shiftBypassPointers.isNotEmpty ||
       linkClickPointers.isNotEmpty ||
       HardwareKeyboard.instance.isShiftPressed;
+
+  void _onFocusChanged() {
+    italicRepaint.ping();
+    onFocusChanged?.call();
+  }
+
+  void updateCursorBlink({required bool shouldBlink}) {
+    if (_closed || !shouldBlink) {
+      _blinkTimer?.cancel();
+      _blinkTimer = null;
+      if (!cursorBlinkVisible.value) cursorBlinkVisible.value = true;
+      return;
+    }
+    if (_blinkTimer != null) return;
+    cursorBlinkVisible.value = true;
+    _blinkTimer = Timer.periodic(const Duration(milliseconds: 530), (_) {
+      if (_closed) return;
+      cursorBlinkVisible.value = !cursorBlinkVisible.value;
+    });
+  }
+
+  void resetCursorBlink({required bool shouldBlink}) {
+    if (_closed) return;
+    if (!cursorBlinkVisible.value) cursorBlinkVisible.value = true;
+    if (!shouldBlink) return;
+    _blinkTimer?.cancel();
+    _blinkTimer = Timer.periodic(const Duration(milliseconds: 530), (_) {
+      if (_closed) return;
+      cursorBlinkVisible.value = !cursorBlinkVisible.value;
+    });
+  }
 
   int? primaryPointer;
   Offset? primaryDownGlobal;
@@ -416,6 +596,11 @@ class Session {
 
   void _onTerminalMutated() {
     italicRepaint.ping();
+    if (search.open && search.query.isNotEmpty && !_closed) {
+      search.scheduleRefresh(() {
+        if (!_closed) onSearchNeedsRefresh?.call();
+      });
+    }
     if (hoveredLink.value != null && !_hoverRefreshScheduled && !_closed) {
       _hoverRefreshScheduled = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -450,7 +635,7 @@ class Session {
     if (globalPosition != null) lastHoverGlobal = globalPosition;
     final pos = lastHoverGlobal;
     if (_closed ||
-        !ready ||
+        (!ready && !everReady) ||
         pos == null ||
         primaryPointer != null ||
         shiftBypassPointers.isNotEmpty ||
@@ -498,7 +683,7 @@ class Session {
   // instead of sending SIGINT, and Shift+Insert pastes reliably.
   KeyEventResult hardwareInput(FocusNode node, KeyEvent event) {
     final keys = HardwareKeyboard.instance;
-    if (!ready || !node.hasPrimaryFocus) {
+    if ((!ready && !everReady) || !node.hasPrimaryFocus) {
       return KeyEventResult.ignored;
     }
 
@@ -517,23 +702,14 @@ class Session {
       return KeyEventResult.ignored;
     }
 
-    final isCopyKey =
-        (!isMac &&
-            ctrl &&
-            !alt &&
-            !meta &&
-            logical == LogicalKeyboardKey.keyC) ||
-        (isMac &&
-            meta &&
-            !ctrl &&
-            !alt &&
-            logical == LogicalKeyboardKey.keyC) ||
-        (!alt &&
-            !meta &&
-            ctrl &&
-            !shift &&
-            logical == LogicalKeyboardKey.insert);
-    if (isCopyKey) {
+    // Reserve bare Ctrl+C (smart copy when selection active, SIGINT otherwise)
+    // and classic Ctrl+Insert copy. Customizable Ctrl+Shift+C / Cmd+C is handled
+    // by the shortcut registry in app_menu.dart.
+    final isBareCtrlC =
+        !isMac && ctrl && !shift && !alt && !meta && logical == LogicalKeyboardKey.keyC;
+    final isCtrlInsert =
+        ctrl && !shift && !alt && !meta && logical == LogicalKeyboardKey.insert;
+    if (isBareCtrlC || isCtrlInsert) {
       if (event is KeyRepeatEvent && _swallowCopyRepeat) {
         return KeyEventResult.handled;
       }
@@ -542,14 +718,16 @@ class Session {
         _swallowCopyRepeat = true;
         return KeyEventResult.handled;
       }
-      if (shift || isMac || logical == LogicalKeyboardKey.insert) {
+      if (isCtrlInsert) {
         _swallowCopyRepeat = true;
         return KeyEventResult.handled;
       }
       _swallowCopyRepeat = false;
-      return KeyEventResult.ignored;
+      return ready ? KeyEventResult.ignored : KeyEventResult.handled;
     }
     _swallowCopyRepeat = false;
+
+    if (!ready) return KeyEventResult.handled;
 
     if (!ctrl &&
         !alt &&
@@ -580,6 +758,7 @@ class Session {
 
   late ByteConversionSink decoder;
   bool ready = false,
+      everReady = false,
       files = false,
       monitor = true,
       bottom = true,
@@ -588,7 +767,11 @@ class Session {
   bool idle = false,
       dirty = false,
       transferring = false,
-      reportColorScheme = false;
+      reportColorScheme = false,
+      reportFocus = false,
+      _lastReportedFocus = false;
+  TerminalCursorType? cursorShapeOverride;
+  bool? cursorBlinkOverride;
   int mode = 0, link = 2, version = 0, localVersion = 0;
   double? height;
   bool full = false;
@@ -682,6 +865,10 @@ class Session {
   void close(Engine core) {
     _closed = true;
     timer?.cancel();
+    _blinkTimer?.cancel();
+    _blinkTimer = null;
+    termSink?.dispose();
+    termSink = null;
     ctrlMod.reset();
     altMod.reset();
     shiftMod.reset();
@@ -692,9 +879,11 @@ class Session {
     term.removeListener(_onTerminalMutated);
     scroll.removeListener(_onTerminalMutated);
     controller.removeListener(italicRepaint.ping);
-    focus.removeListener(italicRepaint.ping);
+    focus.removeListener(_onFocusChanged);
     hoveredLink.removeListener(italicRepaint.ping);
     hoveredLink.dispose();
+    cursorBlinkVisible.dispose();
+    search.dispose();
     linkTracker.clear();
     italicRepaint.dispose();
     metrics.dispose();
@@ -706,6 +895,140 @@ class Session {
 }
 
 extension _Workspace on _Desk {
+  TerminalCursorType effectiveCursorShape(Session s) =>
+      s.cursorShapeOverride ?? defaultCursorShape;
+
+  bool effectiveCursorBlink(Session s) =>
+      s.cursorBlinkOverride ?? defaultCursorBlink;
+
+  bool _shouldBlinkSession(Session s) =>
+      !s.ftp &&
+      s.ready &&
+      active == s &&
+      windowFocused &&
+      s.focus.hasFocus &&
+      effectiveCursorBlink(s);
+
+  void syncTerminalCursorBlinks() {
+    for (final s in terminals) {
+      s.updateCursorBlink(shouldBlink: _shouldBlinkSession(s));
+    }
+  }
+
+  void syncTerminalFocusReports() {
+    for (final s in terminals) {
+      final focused =
+          s.ready && active == s && windowFocused && s.focus.hasFocus;
+      if (s.reportFocus && focused != s._lastReportedFocus) {
+        s._lastReportedFocus = focused;
+        writeProtocolReply(s, focused ? '\x1b[I' : '\x1b[O');
+      }
+      s.updateCursorBlink(shouldBlink: _shouldBlinkSession(s));
+    }
+  }
+
+  void showFontZoomHud(String label) {
+    fontZoomHud = label;
+    fontZoomHudTimer?.cancel();
+    fontZoomHudTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!mounted) return;
+      fontZoomHud = null;
+      refresh();
+    });
+    refresh();
+  }
+
+  void zoomTerminalFont(double delta) {
+    final next = (size + delta).clamp(
+      minTerminalFontSize,
+      maxTerminalFontSize,
+    );
+    if (next == size) {
+      showFontZoomHud('${next.toInt()} px');
+      return;
+    }
+    ui['size'] = next;
+    save();
+    showFontZoomHud('${next.toInt()} px');
+  }
+
+  void resetTerminalFont() {
+    ui.remove('size');
+    save();
+    showFontZoomHud('${defaultFontSize.toInt()} px · 默认');
+  }
+
+  Future<bool> confirmMultilinePaste(Session s, String text) async {
+    final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final lines = normalized.split('\n');
+    final lineCount = lines.length > 1 && lines.last.isEmpty
+        ? lines.length - 1
+        : lines.length;
+    final bracketed = s.term.bracketedPasteMode;
+    final preview = normalized.length > 4000
+        ? '${normalized.substring(0, 4000)}\n…（共 ${normalized.length} 字符）'
+        : normalized;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: paper,
+        title: txt('确认粘贴多行内容', fs: 15, bold: true),
+        content: SizedBox(
+          width: compact ? 300 : 480,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              txt(
+                bracketed
+                    ? '剪贴板包含 $lineCount 行内容，确认要粘贴到当前终端吗？'
+                    : '剪贴板包含 $lineCount 行内容，且当前终端未启用括号粘贴模式，换行会被直接当成回车执行。',
+                c: bracketed ? muted : warn,
+                fs: 12.5,
+                lines: 3,
+              ),
+              const SizedBox(height: 12),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: black,
+                    borderRadius: radius,
+                    border: Border.all(color: line),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      preview,
+                      style: style(
+                        face: font,
+                        fs: 12,
+                        c: terminalTheme().foreground,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('paste-guard-cancel'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: txt('取消', c: muted),
+          ),
+          FilledButton(
+            key: const ValueKey('paste-guard-confirm'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认粘贴'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
   Future<void> pasteTerminal(Session s) async {
     if (!s.ready) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
@@ -717,6 +1040,14 @@ extension _Workspace on _Desk {
         text.isEmpty) {
       return;
     }
+    if (pasteConfirmEnabled &&
+        shouldConfirmTerminalPaste(
+          text,
+          bracketedPaste: s.term.bracketedPasteMode,
+        )) {
+      final confirmed = await confirmMultilinePaste(s, text);
+      if (!confirmed || !mounted || !sessions.contains(s) || !s.ready) return;
+    }
     s.controller.clearSelection();
     s.term.paste(text.replaceAll('\r\n', '\r'));
     if (s.scroll.hasClients && s.scroll.position.extentAfter > 0) {
@@ -725,12 +1056,128 @@ extension _Workspace on _Desk {
     s.terminalKey.currentState?.requestKeyboard();
   }
 
+  void openTerminalSearch(Session s) {
+    final sel = s.controller.selection;
+    if (sel != null && sel.begin != sel.end) {
+      final selected = s.term.buffer.getText(sel);
+      if (selected.isNotEmpty &&
+          !selected.contains('\n') &&
+          !selected.contains('\r') &&
+          selected.length <= 120) {
+        s.search.query = selected;
+        s.search.controller.value = TextEditingValue(
+          text: selected,
+          selection: TextSelection(baseOffset: 0, extentOffset: selected.length),
+        );
+      }
+    }
+    s.search.open = true;
+    runTerminalSearch(s, jumpToBest: true);
+    refresh();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !sessions.contains(s) || !s.search.open) return;
+      s.search.focus.requestFocus();
+      final text = s.search.controller.text;
+      if (text.isNotEmpty) {
+        s.search.controller.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: text.length,
+        );
+      }
+    });
+  }
+
+  void closeTerminalSearch(Session s) {
+    s.search.cancelRefresh();
+    s.search.open = false;
+    s.search.matches = const [];
+    s.search.currentIndex = -1;
+    s.search.error = null;
+    s.italicRepaint.ping();
+    refresh();
+    resumeInput(s, explicit: true);
+  }
+
+  void scrollToSearchMatch(Session s, TerminalSearchMatch match) {
+    final state = s.terminalKey.currentState;
+    if (state == null || !state.renderTerminal.hasSize || !s.scroll.hasClients) {
+      return;
+    }
+    final cellHeight = state.renderTerminal.cellSize.height;
+    if (cellHeight <= 0) return;
+    final pos = s.scroll.position;
+    final target = (match.firstRow * cellHeight - pos.viewportDimension * 0.35)
+        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    s.scroll.jumpTo(target);
+  }
+
+  void runTerminalSearch(Session s, {bool jumpToBest = false}) {
+    final prevMatch =
+        s.search.currentIndex >= 0 &&
+            s.search.currentIndex < s.search.matches.length
+        ? s.search.matches[s.search.currentIndex]
+        : null;
+    final res = searchTerminalBuffer(
+      s.term,
+      s.search.query,
+      caseSensitive: s.search.caseSensitive,
+      useRegex: s.search.useRegex,
+    );
+    s.search.matches = res.matches;
+    s.search.error = res.error;
+    if (res.matches.isEmpty) {
+      s.search.currentIndex = -1;
+    } else if (prevMatch != null && !jumpToBest) {
+      final keep = res.matches.indexWhere(
+        (m) => m.firstRow == prevMatch.firstRow && m.firstCol == prevMatch.firstCol,
+      );
+      s.search.currentIndex = keep >= 0 ? keep : res.matches.length - 1;
+    } else {
+      // Jump to the latest match near the bottom first (most relevant in logs).
+      s.search.currentIndex = res.matches.length - 1;
+      scrollToSearchMatch(s, res.matches[s.search.currentIndex]);
+    }
+    s.italicRepaint.ping();
+  }
+
+  void stepTerminalSearch(Session s, int delta) {
+    final total = s.search.matches.length;
+    if (total == 0) return;
+    final next = s.search.currentIndex < 0
+        ? (delta > 0 ? 0 : total - 1)
+        : (s.search.currentIndex + delta) % total;
+    s.search.currentIndex = next < 0 ? next + total : next;
+    scrollToSearchMatch(s, s.search.matches[s.search.currentIndex]);
+    s.italicRepaint.ping();
+    refresh();
+  }
+
+  void reconnectSession(Session s) {
+    final index = terminals.indexOf(s);
+    if (index < 0) return;
+    final host = Map<String, dynamic>.from(s.host);
+    final keepMonitor = s.monitor;
+    final keepBottom = s.bottom;
+    terminals.removeAt(index);
+    s.close(core);
+    unawaited(
+      start(
+        host,
+        false,
+        insertAt: index,
+        monitor: keepMonitor,
+        bottom: keepBottom,
+      ),
+    );
+  }
+
   void resumeInput(Session s, {bool explicit = false}) {
     if (s.ftp || (!explicit && !Platform.isWindows && compact)) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           active != s ||
           s.full ||
+          s.search.open ||
           s.remoteBar.currentState?.editing == true ||
           draft != null ||
           ModalRoute.of(context)?.isCurrent != true) {
@@ -748,9 +1195,12 @@ extension _Workspace on _Desk {
 
   void selectSession(Session s) {
     dismissEntryMenu();
+    recordingShortcutId = null;
+    shortcutError = null;
     active = s;
     editOrigin = null;
     closeDraft(immediate: true);
+    syncTerminalFocusReports();
     refresh();
     if (!compact && !s.ftp) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -781,6 +1231,7 @@ extension _Workspace on _Desk {
         selectSession(terminals[math.min(index, terminals.length - 1)]);
       }
     } else {
+      syncTerminalFocusReports();
       refresh();
     }
   }
@@ -872,7 +1323,14 @@ extension _Workspace on _Desk {
 
   Future<dynamic> rpc(Session s, String op, [J args = const {}]) =>
       core.request(op, {'sid': s.id, ...args});
-  Future<void> start(J? h, bool ftp, {bool left = false}) async {
+  Future<void> start(
+    J? h,
+    bool ftp, {
+    bool left = false,
+    int? insertAt,
+    bool? monitor,
+    bool? bottom,
+  }) async {
     final previous = left ? leftTransfer : transfer;
     if (ftp && left) {
       final pending =
@@ -927,14 +1385,23 @@ extension _Workspace on _Desk {
     }
     final s = ftp
         ? (left ? replaceLeftTransfer(h)! : replaceTransfer(h))
-        : Session(++sessionId, h!, false);
+        : Session(++sessionId, h!, false, maxLines: scrollbackLines);
     if (!ftp) {
-      if (compact) s.bottom = false;
+      if (monitor != null) s.monitor = monitor;
+      if (bottom != null) {
+        s.bottom = bottom;
+      } else if (compact) {
+        s.bottom = false;
+      }
       if (core.staging.isNotEmpty) {
         s.local = core.staging;
         unawaited(Directory(core.staging).create(recursive: true));
       }
-      terminals.add(s);
+      if (insertAt != null && insertAt >= 0 && insertAt <= terminals.length) {
+        terminals.insert(insertAt, s);
+      } else {
+        terminals.add(s);
+      }
       selectSession(s);
     }
     if (h == null) return;
@@ -944,6 +1411,7 @@ extension _Workspace on _Desk {
         proxy['type'],
       ].join(' · ');
     }
+    late final TermSink sink;
     final queryScanner = TerminalQueryScanner(
       onOscColorQuery: (code, terminator) {
         final theme = terminalTheme();
@@ -976,11 +1444,60 @@ extension _Workspace on _Desk {
       onColorSchemeMode: (enabled) {
         s.reportColorScheme = enabled;
       },
+      onFocusReportingMode: (enabled) {
+        s.reportFocus = enabled;
+        s._lastReportedFocus =
+            s.ready && active == s && windowFocused && s.focus.hasFocus;
+      },
+      onCursorStyle: (styleCode) {
+        switch (styleCode) {
+          case 0:
+            s.cursorShapeOverride = null;
+            s.cursorBlinkOverride = null;
+          case 1:
+            s.cursorShapeOverride = TerminalCursorType.block;
+            s.cursorBlinkOverride = true;
+          case 2:
+            s.cursorShapeOverride = TerminalCursorType.block;
+            s.cursorBlinkOverride = false;
+          case 3:
+            s.cursorShapeOverride = TerminalCursorType.underline;
+            s.cursorBlinkOverride = true;
+          case 4:
+            s.cursorShapeOverride = TerminalCursorType.underline;
+            s.cursorBlinkOverride = false;
+          case 5:
+            s.cursorShapeOverride = TerminalCursorType.verticalBar;
+            s.cursorBlinkOverride = true;
+          case 6:
+            s.cursorShapeOverride = TerminalCursorType.verticalBar;
+            s.cursorBlinkOverride = false;
+        }
+        s.updateCursorBlink(shouldBlink: _shouldBlinkSession(s));
+        if (active == s) refresh();
+      },
+      onDecrqmQuery: (mode) {
+        final status = switch (mode) {
+          2026 => sink.syncActive ? 1 : 2,
+          2031 => s.reportColorScheme ? 1 : 2,
+          1004 => s.reportFocus ? 1 : 2,
+          _ => null,
+        };
+        if (status != null) {
+          writeProtocolReply(s, '\x1b[?$mode;$status\$y');
+        }
+      },
     );
+    sink = TermSink(s.term, scanner: queryScanner);
+    s.termSink = sink;
+    s.onFocusChanged = syncTerminalFocusReports;
+    s.onSearchNeedsRefresh = () {
+      if (!mounted || !sessions.contains(s) || !s.search.open) return;
+      runTerminalSearch(s);
+      if (active == s) refresh();
+    };
     s.decoder = const Utf8Decoder(allowMalformed: true).startChunkedConversion(
-      StringConversionSink.fromStringSink(
-        TermSink(s.term, scanner: queryScanner),
-      ),
+      StringConversionSink.fromStringSink(sink),
     );
     s.term.onResize = (cols, rows, _, _) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1035,6 +1552,7 @@ extension _Workspace on _Desk {
         }
       }
       s.dirty = true;
+      s.resetCursorBlink(shouldBlink: _shouldBlinkSession(s));
       tx(s, 'write', {'text': text});
     };
     s.onPaste = () => pasteTerminal(s);
@@ -1152,7 +1670,9 @@ extension _Workspace on _Desk {
       case 'ready':
         if (m['linked'] == false) s.link = 0;
         s.ready = true;
+        s.everReady = true;
         resumeInput(s);
+        syncTerminalFocusReports();
         s.status = '${s.host['user']}@${s.host['ip']}  ·  SSH2';
         tx(s, 'resize', {'cols': s.term.viewWidth, 'rows': s.term.viewHeight});
         sample(s);
@@ -1172,12 +1692,16 @@ extension _Workspace on _Desk {
         s.notice = m['reason'];
         if (s.ftp) s.status = s.notice;
       case 'closed':
+        s.termSink?.flush();
         s.status = m['reason'];
         s.timer?.cancel();
         s.ready = false;
         s.files = false;
         s.historyLoading = false;
         s.reportColorScheme = false;
+        s.reportFocus = false;
+        s._lastReportedFocus = false;
+        s.updateCursorBlink(shouldBlink: false);
         s.ctrlMod.reset();
         s.altMod.reset();
         s.shiftMod.reset();
@@ -1438,7 +1962,7 @@ extension _Workspace on _Desk {
   }
 
   void handleTerminalPointerDown(Session s, PointerDownEvent event) {
-    if (!s.ready) return;
+    if (!s.ready && !s.everReady) return;
     final state = s.terminalKey.currentState;
     if (state == null || !state.renderTerminal.hasSize) return;
     final shift = HardwareKeyboard.instance.isShiftPressed;
@@ -1759,6 +2283,206 @@ extension _Workspace on _Desk {
     }
   }
 
+  Widget terminalSearchBar(Session s) {
+    final search = s.search;
+    final total = search.matches.length;
+    final counter = search.error != null
+        ? '正则无效'
+        : search.query.isEmpty
+        ? ''
+        : total == 0
+        ? '0/0'
+        : '${search.currentIndex + 1}/$total';
+
+    Widget toggleBtn({
+      required Key key,
+      required IconData icon,
+      required String tooltip,
+      required bool active,
+      required VoidCallback onTap,
+    }) => Tooltip(
+      message: tooltip,
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(5),
+        onTap: onTap,
+        child: Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            color: active ? green.withValues(alpha: .16) : Colors.transparent,
+          ),
+          child: Icon(icon, size: 14, color: active ? green : muted),
+        ),
+      ),
+    );
+
+    return Positioned(
+      top: 8,
+      right: 12,
+      child: Material(
+        key: const ValueKey('terminal-search-bar'),
+        color: paper,
+        elevation: 4,
+        shadowColor: Colors.black.withValues(alpha: dark ? .45 : .14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: line),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(L.search, size: 14, color: muted),
+              space(6),
+              SizedBox(
+                width: compact ? 130 : 190,
+                height: 26,
+                child: Focus(
+                  onKeyEvent: (_, event) {
+                    if (event is KeyDownEvent &&
+                        event.logicalKey == LogicalKeyboardKey.enter) {
+                      final shift = HardwareKeyboard.instance.isShiftPressed;
+                      stepTerminalSearch(s, shift ? -1 : 1);
+                      return KeyEventResult.handled;
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: TextField(
+                    key: const ValueKey('terminal-search-input'),
+                    controller: search.controller,
+                    focusNode: search.focus,
+                    style: style(fs: 12.5, c: ink),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      border: InputBorder.none,
+                      hintText: '搜索终端内容',
+                      hintStyle: style(fs: 12.5, c: muted),
+                      contentPadding: const EdgeInsets.symmetric(vertical: 5),
+                    ),
+                    onChanged: (v) {
+                      search.query = v;
+                      runTerminalSearch(s, jumpToBest: true);
+                      refresh();
+                    },
+                  ),
+                ),
+              ),
+              if (counter.isNotEmpty) ...[
+                space(6),
+                txt(
+                  counter,
+                  key: const ValueKey('terminal-search-count'),
+                  fs: 11.5,
+                  face: font,
+                  c: search.error != null ? red : muted,
+                ),
+              ],
+              space(6),
+              toggleBtn(
+                key: const ValueKey('terminal-search-case'),
+                icon: L.caseSensitive,
+                tooltip: '区分大小写',
+                active: search.caseSensitive,
+                onTap: () {
+                  search.caseSensitive = !search.caseSensitive;
+                  runTerminalSearch(s, jumpToBest: true);
+                  refresh();
+                },
+              ),
+              space(2),
+              toggleBtn(
+                key: const ValueKey('terminal-search-regex'),
+                icon: L.regex,
+                tooltip: '使用正则表达式',
+                active: search.useRegex,
+                onTap: () {
+                  search.useRegex = !search.useRegex;
+                  runTerminalSearch(s, jumpToBest: true);
+                  refresh();
+                },
+              ),
+              space(2),
+              toggleBtn(
+                key: const ValueKey('terminal-search-prev'),
+                icon: L.chevronUp,
+                tooltip: '上一个匹配 (Shift+Enter)',
+                active: false,
+                onTap: () => stepTerminalSearch(s, -1),
+              ),
+              toggleBtn(
+                key: const ValueKey('terminal-search-next'),
+                icon: L.chevronDown,
+                tooltip: '下一个匹配 (Enter)',
+                active: false,
+                onTap: () => stepTerminalSearch(s, 1),
+              ),
+              toggleBtn(
+                key: const ValueKey('terminal-search-close'),
+                icon: L.x,
+                tooltip: '关闭搜索 (Esc)',
+                active: false,
+                onTap: () => closeTerminalSearch(s),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget terminalDisconnectBanner(Session s) => Positioned(
+    left: 12,
+    right: 12,
+    top: s.search.open ? 48 : 8,
+    child: Align(
+      alignment: Alignment.topCenter,
+      child: Material(
+        key: const ValueKey('terminal-disconnect-banner'),
+        color: paper.withValues(alpha: 0.96),
+        elevation: 3,
+        shadowColor: Colors.black.withValues(alpha: dark ? .45 : .14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: warn.withValues(alpha: .55)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(L.wifiOff, size: 15, color: warn),
+              space(8),
+              Flexible(
+                child: txt(
+                  '连接已断开 · ${s.status}（终端内容已保留，可继续滚动与复制）',
+                  fs: 12.5,
+                  c: ink,
+                ),
+              ),
+              space(12),
+              _settingActionButton(
+                '重新连接',
+                () => reconnectSession(s),
+                key: const ValueKey('terminal-banner-reconnect'),
+                icon: L.refreshCw,
+              ),
+              space(4),
+              _settingActionButton(
+                '关闭',
+                () => closeSession(s),
+                key: const ValueKey('terminal-banner-close'),
+                subtle: true,
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
   Widget workspace(Session s) {
     if (s.ftp) return transferView(s);
     // Let Android's text input deliver a newline to the terminal on Enter.
@@ -1799,7 +2523,8 @@ extension _Workspace on _Desk {
                             color: black,
                             child: LayoutBuilder(
                               builder: (context, termBox) {
-                                final termTheme = terminalTheme();
+                                final baseTheme = terminalTheme();
+                                final cursorType = effectiveCursorShape(s);
                                 final textScaler = MediaQuery.textScalerOf(
                                   context,
                                 );
@@ -1828,8 +2553,14 @@ extension _Workspace on _Desk {
                                     Positioned.fill(
                                       child: GestureDetector(
                                         behavior: HitTestBehavior.opaque,
-                                        onTap: () => s.terminalKey.currentState
-                                            ?.requestKeyboard(),
+                                        onTap: () {
+                                          if (s.ready) {
+                                            s.terminalKey.currentState
+                                                ?.requestKeyboard();
+                                          } else {
+                                            s.focus.requestFocus();
+                                          }
+                                        },
                                       ),
                                     ),
                                     Padding(
@@ -1837,136 +2568,197 @@ extension _Workspace on _Desk {
                                       padding: termPadding,
                                       child: ClipRect(
                                         key: const ValueKey('terminal-clip'),
-                                        child: Stack(
-                                          fit: StackFit.expand,
-                                          children: [
-                                            Listener(
-                                              key: const ValueKey(
-                                                'terminal-pointer',
-                                              ),
-                                              behavior:
-                                                  HitTestBehavior.translucent,
-                                              onPointerDown: (e) =>
-                                                  handleTerminalPointerDown(
-                                                    s,
-                                                    e,
-                                                  ),
-                                              onPointerMove: (e) =>
-                                                  handleTerminalPointerMove(
-                                                    s,
-                                                    e,
-                                                  ),
-                                              onPointerUp: (e) =>
-                                                  handleTerminalPointerUp(s, e),
-                                              onPointerCancel: (e) =>
-                                                  handleTerminalPointerCancel(
-                                                    s,
-                                                    e,
-                                                  ),
-                                              child: TerminalView(
-                                                s.term,
-                                                key: s.terminalKey,
-                                                controller: s.controller,
-                                                focusNode: s.focus,
-                                                scrollController: s.scroll,
-                                                onKeyEvent: s.hardwareInput,
-                                                onSecondaryTapUp: (_, _) =>
-                                                    pasteTerminal(s),
-                                                shortcuts: {
-                                                  ...defaultTerminalShortcuts,
-                                                  const SingleActivator(
-                                                    LogicalKeyboardKey.keyV,
-                                                    control: true,
-                                                    shift: true,
-                                                  ): const PasteTextIntent(
-                                                    SelectionChangedCause
-                                                        .keyboard,
-                                                  ),
-                                                },
-                                                keyboardType: keyboardType,
-                                                keyboardAppearance: dark
-                                                    ? Brightness.dark
-                                                    : Brightness.light,
-                                                autofocus: !compact,
-                                                backgroundOpacity: 0,
-                                                theme: termTheme,
-                                                padding: EdgeInsets.zero,
-                                                textStyle: termStyle,
-                                                deleteDetection: compact,
-                                              ),
-                                            ),
-                                            Positioned.fill(
-                                              child: IgnorePointer(
-                                                child: CustomPaint(
+                                        child: ValueListenableBuilder<bool>(
+                                          valueListenable: s.cursorBlinkVisible,
+                                          builder: (_, blinkOn, _) {
+                                            final termTheme = blinkOn
+                                                ? baseTheme
+                                                : TerminalTheme(
+                                                    cursor: Colors.transparent,
+                                                    selection:
+                                                        baseTheme.selection,
+                                                    foreground:
+                                                        baseTheme.foreground,
+                                                    background:
+                                                        baseTheme.background,
+                                                    black: baseTheme.black,
+                                                    white: baseTheme.white,
+                                                    red: baseTheme.red,
+                                                    green: baseTheme.green,
+                                                    yellow: baseTheme.yellow,
+                                                    blue: baseTheme.blue,
+                                                    magenta: baseTheme.magenta,
+                                                    cyan: baseTheme.cyan,
+                                                    brightBlack:
+                                                        baseTheme.brightBlack,
+                                                    brightRed:
+                                                        baseTheme.brightRed,
+                                                    brightGreen:
+                                                        baseTheme.brightGreen,
+                                                    brightYellow:
+                                                        baseTheme.brightYellow,
+                                                    brightBlue:
+                                                        baseTheme.brightBlue,
+                                                    brightMagenta:
+                                                        baseTheme.brightMagenta,
+                                                    brightCyan:
+                                                        baseTheme.brightCyan,
+                                                    brightWhite:
+                                                        baseTheme.brightWhite,
+                                                    searchHitBackground:
+                                                        baseTheme
+                                                            .searchHitBackground,
+                                                    searchHitBackgroundCurrent:
+                                                        baseTheme
+                                                            .searchHitBackgroundCurrent,
+                                                    searchHitForeground:
+                                                        baseTheme
+                                                            .searchHitForeground,
+                                                  );
+                                            return Stack(
+                                              fit: StackFit.expand,
+                                              children: [
+                                                Listener(
                                                   key: const ValueKey(
-                                                    'terminal-italic-overlay',
+                                                    'terminal-pointer',
                                                   ),
-                                                  painter:
-                                                      TerminalItalicOverlayPainter(
-                                                        terminal: s.term,
-                                                        terminalKey:
-                                                            s.terminalKey,
-                                                        theme: termTheme,
-                                                        style: termStyle,
-                                                        textScaler: textScaler,
-                                                        cache: s.italicCache,
-                                                        repaint:
-                                                            s.italicRepaint,
-                                                        controller:
-                                                            s.controller,
-                                                        focusNode: s.focus,
-                                                        hoveredLink:
+                                                  behavior: HitTestBehavior
+                                                      .translucent,
+                                                  onPointerDown: (e) =>
+                                                      handleTerminalPointerDown(
+                                                        s,
+                                                        e,
+                                                      ),
+                                                  onPointerMove: (e) =>
+                                                      handleTerminalPointerMove(
+                                                        s,
+                                                        e,
+                                                      ),
+                                                  onPointerUp: (e) =>
+                                                      handleTerminalPointerUp(
+                                                        s,
+                                                        e,
+                                                      ),
+                                                  onPointerCancel: (e) =>
+                                                      handleTerminalPointerCancel(
+                                                        s,
+                                                        e,
+                                                      ),
+                                                  child: TerminalView(
+                                                    s.term,
+                                                    key: s.terminalKey,
+                                                    controller: s.controller,
+                                                    focusNode: s.focus,
+                                                    scrollController: s.scroll,
+                                                    onKeyEvent: s.hardwareInput,
+                                                    onSecondaryTapUp: (_, _) =>
+                                                        pasteTerminal(s),
+                                                    shortcuts: const {},
+                                                    readOnly: !s.ready,
+                                                    cursorType: cursorType,
+                                                    keyboardType: keyboardType,
+                                                    keyboardAppearance: dark
+                                                        ? Brightness.dark
+                                                        : Brightness.light,
+                                                    autofocus: !compact,
+                                                    backgroundOpacity: 0,
+                                                    theme: termTheme,
+                                                    padding: EdgeInsets.zero,
+                                                    textStyle: termStyle,
+                                                    deleteDetection: compact,
+                                                  ),
+                                                ),
+                                                Positioned.fill(
+                                                  child: IgnorePointer(
+                                                    child: CustomPaint(
+                                                      key: const ValueKey(
+                                                        'terminal-italic-overlay',
+                                                      ),
+                                                      painter:
+                                                          TerminalItalicOverlayPainter(
+                                                            terminal: s.term,
+                                                            terminalKey:
+                                                                s.terminalKey,
+                                                            theme: termTheme,
+                                                            style: termStyle,
+                                                            textScaler:
+                                                                textScaler,
+                                                            cache:
+                                                                s.italicCache,
+                                                            repaint:
+                                                                s.italicRepaint,
+                                                            controller:
+                                                                s.controller,
+                                                            focusNode: s.focus,
+                                                            hoveredLink:
+                                                                s.hoveredLink,
+                                                            cursorType:
+                                                                cursorType,
+                                                            searchMatches:
+                                                                s.search.open
+                                                                ? s
+                                                                      .search
+                                                                      .matches
+                                                                : const [],
+                                                            activeSearchIndex:
+                                                                s
+                                                                    .search
+                                                                    .currentIndex,
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                Positioned.fill(
+                                                  child:
+                                                      ValueListenableBuilder<
+                                                        TerminalLinkMatch?
+                                                      >(
+                                                        valueListenable:
                                                             s.hoveredLink,
+                                                        builder: (_, link, _) =>
+                                                            MouseRegion(
+                                                              key:
+                                                                  const ValueKey(
+                                                                    'terminal-link-hover',
+                                                                  ),
+                                                              opaque: false,
+                                                              cursor:
+                                                                  link != null
+                                                                  ? SystemMouseCursors
+                                                                        .click
+                                                                  : MouseCursor
+                                                                        .defer,
+                                                              onHover: (e) =>
+                                                                  s.refreshHover(
+                                                                    e.position,
+                                                                  ),
+                                                              onExit: (_) => s
+                                                                  .clearHover(),
+                                                            ),
                                                       ),
                                                 ),
-                                              ),
-                                            ),
-                                            Positioned.fill(
-                                              child:
-                                                  ValueListenableBuilder<
-                                                    TerminalLinkMatch?
-                                                  >(
-                                                    valueListenable:
-                                                        s.hoveredLink,
-                                                    builder: (_, link, _) =>
-                                                        MouseRegion(
-                                                          key: const ValueKey(
-                                                            'terminal-link-hover',
-                                                          ),
-                                                          opaque: false,
-                                                          cursor: link != null
-                                                              ? SystemMouseCursors
-                                                                    .click
-                                                              : MouseCursor
-                                                                    .defer,
-                                                          onHover: (e) =>
-                                                              s.refreshHover(
-                                                                e.position,
-                                                              ),
-                                                          onExit: (_) =>
-                                                              s.clearHover(),
+                                                Positioned.fill(
+                                                  child: IgnorePointer(
+                                                    child:
+                                                        ValueListenableBuilder<
+                                                          TerminalLinkMatch?
+                                                        >(
+                                                          valueListenable:
+                                                              s.hoveredLink,
+                                                          builder:
+                                                              (_, link, _) =>
+                                                                  link == null
+                                                                  ? const SizedBox.shrink()
+                                                                  : terminalLinkPreview(
+                                                                      s,
+                                                                      link,
+                                                                    ),
                                                         ),
                                                   ),
-                                            ),
-                                            Positioned.fill(
-                                              child: IgnorePointer(
-                                                child:
-                                                    ValueListenableBuilder<
-                                                      TerminalLinkMatch?
-                                                    >(
-                                                      valueListenable:
-                                                          s.hoveredLink,
-                                                      builder: (_, link, _) =>
-                                                          link == null
-                                                          ? const SizedBox.shrink()
-                                                          : terminalLinkPreview(
-                                                              s,
-                                                              link,
-                                                            ),
-                                                    ),
-                                              ),
-                                            ),
-                                          ],
+                                                ),
+                                              ],
+                                            );
+                                          },
                                         ),
                                       ),
                                     ),
@@ -1975,15 +2767,38 @@ extension _Workspace on _Desk {
                                         key: const ValueKey('terminal-wheel'),
                                         behavior: HitTestBehavior.translucent,
                                         onPointerSignal: (event) {
-                                          if (event is PointerScrollEvent &&
-                                              event.scrollDelta.dy != 0 &&
-                                              s.ready &&
+                                          if (event is! PointerScrollEvent ||
+                                              event.scrollDelta.dy == 0) {
+                                            return;
+                                          }
+                                          final keys =
+                                              HardwareKeyboard.instance;
+                                          final zoomMod = Platform.isMacOS
+                                              ? keys.isMetaPressed &&
+                                                    !keys.isControlPressed
+                                              : keys.isControlPressed &&
+                                                    !keys.isMetaPressed;
+                                          if (zoomMod &&
+                                              !keys.isAltPressed &&
+                                              !keys.isShiftPressed) {
+                                            GestureBinding
+                                                .instance
+                                                .pointerSignalResolver
+                                                .register(
+                                                  event,
+                                                  (_) => zoomTerminalFont(
+                                                    event.scrollDelta.dy < 0
+                                                        ? 1
+                                                        : -1,
+                                                  ),
+                                                );
+                                            return;
+                                          }
+                                          if (s.ready &&
                                               (s.term.mouseMode !=
                                                       MouseMode.none ||
                                                   s.term.isUsingAltBuffer)) {
-                                            final shift = HardwareKeyboard
-                                                .instance
-                                                .isShiftPressed;
+                                            final shift = keys.isShiftPressed;
                                             if (shift &&
                                                 !s.term.isUsingAltBuffer) {
                                               return;
@@ -2007,7 +2822,42 @@ extension _Workspace on _Desk {
                                         child: const SizedBox.expand(),
                                       ),
                                     ),
-                                    if (!s.ready)
+                                    if (s.search.open) terminalSearchBar(s),
+                                    if (fontZoomHud != null)
+                                      Positioned(
+                                        right: 12,
+                                        bottom: 10,
+                                        child: IgnorePointer(
+                                          child: Material(
+                                            key: const ValueKey(
+                                              'terminal-zoom-hud',
+                                            ),
+                                            color: paper.withValues(
+                                              alpha: 0.94,
+                                            ),
+                                            elevation: 2,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              side: BorderSide(color: line),
+                                            ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 10,
+                                                    vertical: 5,
+                                                  ),
+                                              child: txt(
+                                                fontZoomHud!,
+                                                face: font,
+                                                fs: 12,
+                                                weight: FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    if (!s.ready && !s.everReady)
                                       ColoredBox(
                                         color: black,
                                         child: Center(
@@ -2025,17 +2875,16 @@ extension _Workspace on _Desk {
                                                   btn(
                                                     L.refreshCw,
                                                     '重新连接',
-                                                    () {
-                                                      closeSession(s);
-                                                      start(s.host, false);
-                                                    },
+                                                    () => reconnectSession(s),
                                                     text: true,
                                                   ),
                                               ],
                                             ),
                                           ),
                                         ),
-                                      ),
+                                      )
+                                    else if (!s.ready && s.everReady)
+                                      terminalDisconnectBanner(s),
                                   ],
                                 );
                               },
@@ -2127,6 +2976,90 @@ double terminalContrastRatio(Color a, Color b) {
 bool terminalIsDark(TerminalTheme theme) =>
     terminalRelativeLuminance(theme.background) < 0.5;
 
+bool isTerminalGraphicCodepoint(int code) =>
+    (code >= 0x2580 && code <= 0x259F) || (code >= 0xE0B0 && code <= 0xE0D7);
+
+Color? resolveContrastingTextColor(
+  Color foreground,
+  Color background, {
+  double minContrast = TerminalItalicOverlayPainter.minTextContrast,
+}) {
+  final fg = foreground.withValues(alpha: 1.0);
+  final bg = background.withValues(alpha: 1.0);
+  if (terminalContrastRatio(fg, bg) >= minContrast) return null;
+
+  final darkContrast = terminalContrastRatio(Colors.black, bg);
+  final lightContrast = terminalContrastRatio(Colors.white, bg);
+  final darken = darkContrast >= lightContrast;
+
+  Color lerpRgb(Color from, Color to, double t) => Color.from(
+    alpha: 1.0,
+    red: from.r + (to.r - from.r) * t,
+    green: from.g + (to.g - from.g) * t,
+    blue: from.b + (to.b - from.b) * t,
+  );
+
+  if (darken) {
+    var lo = 0.0;
+    var hi = 1.0;
+    for (var i = 0; i < 12; i++) {
+      final mid = (lo + hi) * 0.5;
+      if (terminalContrastRatio(lerpRgb(fg, Colors.black, mid), bg) >=
+          minContrast) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return lerpRgb(fg, Colors.black, hi).withValues(alpha: foreground.a);
+  }
+
+  // Lighten: scale vivid dark chromatic colors uniformly first to preserve
+  // saturation, while mixing near-neutral dark tones straight toward white
+  // so subtle cool/warm undertones do not turn overly saturated.
+  final maxC = math.max(fg.r, math.max(fg.g, fg.b));
+  final minC = math.min(fg.r, math.min(fg.g, fg.b));
+  final chroma = maxC - minC;
+  var base = fg;
+  if (maxC >= 0.15 && chroma >= 0.20 && chroma / maxC >= 0.50) {
+    final maxScale = 1.0 / maxC;
+    Color scaled(double s) => Color.from(
+      alpha: 1.0,
+      red: (fg.r * s).clamp(0.0, 1.0),
+      green: (fg.g * s).clamp(0.0, 1.0),
+      blue: (fg.b * s).clamp(0.0, 1.0),
+    );
+    final peak = scaled(maxScale);
+    if (terminalContrastRatio(peak, bg) >= minContrast) {
+      var lo = 1.0;
+      var hi = maxScale;
+      for (var i = 0; i < 12; i++) {
+        final mid = (lo + hi) * 0.5;
+        if (terminalContrastRatio(scaled(mid), bg) >= minContrast) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      return scaled(hi).withValues(alpha: foreground.a);
+    }
+    base = peak;
+  }
+
+  var lo = 0.0;
+  var hi = 1.0;
+  for (var i = 0; i < 12; i++) {
+    final mid = (lo + hi) * 0.5;
+    if (terminalContrastRatio(lerpRgb(base, Colors.white, mid), bg) >=
+        minContrast) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return lerpRgb(base, Colors.white, hi).withValues(alpha: foreground.a);
+}
+
 Color resolveContrastingForeground(Color background, TerminalTheme theme) {
   const lightFallback = Color(0xffe1e5e9);
   const darkFallback = Color(0xff17191c);
@@ -2206,20 +3139,27 @@ enum _QueryScanState {
   stringSkipEsc,
 }
 
-// Streaming VT escape scanner for color/theme queries that xterm 4.0 ignores
-// (OSC 10/11/12/4 terminator-preserving queries, CSI ? 996 n, and DECSET 2031).
+// Streaming VT escape scanner for modern terminal protocols that xterm 4.0
+// ignores: OSC 10/11/12/4 queries, CSI ? 996 n, DECSET 2031 (color scheme),
+// DECSET 1004 (focus reporting), DECSCUSR (cursor shape/blink), and DECRQM.
 class TerminalQueryScanner {
   TerminalQueryScanner({
     this.onOscColorQuery,
     this.onOscPaletteQuery,
     this.onColorSchemeQuery,
     this.onColorSchemeMode,
+    this.onFocusReportingMode,
+    this.onCursorStyle,
+    this.onDecrqmQuery,
   });
 
   final void Function(int code, String terminator)? onOscColorQuery;
   final void Function(int index, String terminator)? onOscPaletteQuery;
   final VoidCallback? onColorSchemeQuery;
   final void Function(bool enabled)? onColorSchemeMode;
+  final void Function(bool enabled)? onFocusReportingMode;
+  final void Function(int style)? onCursorStyle;
+  final void Function(int mode)? onDecrqmQuery;
 
   static const int _maxCsiLength = 64;
   static const int _maxOscLength = 256;
@@ -2308,7 +3248,22 @@ class TerminalQueryScanner {
   }
 
   void _handleCsi(String body, int finalByte) {
+    // DECSCUSR: CSI Ps SP q (cursor shape & blink)
+    if (finalByte == 0x71 && body.endsWith(' ')) {
+      final raw = body.substring(0, body.length - 1);
+      final code = raw.isEmpty ? 0 : int.tryParse(raw);
+      if (code != null && code >= 0 && code <= 6) {
+        onCursorStyle?.call(code);
+      }
+      return;
+    }
     if (!body.startsWith('?')) return;
+    // DECRQM: CSI ? Ps $ p (query DEC private mode support)
+    if (finalByte == 0x70 && body.endsWith(r'$')) {
+      final mode = int.tryParse(body.substring(1, body.length - 1));
+      if (mode != null) onDecrqmQuery?.call(mode);
+      return;
+    }
     if (finalByte != 0x6E && finalByte != 0x68 && finalByte != 0x6C) return;
     final rawParams = body.substring(1);
     if (rawParams.isEmpty) return;
@@ -2324,9 +3279,10 @@ class TerminalQueryScanner {
     }
     if (finalByte == 0x6E && params.length == 1 && params[0] == 996) {
       onColorSchemeQuery?.call();
-    } else if ((finalByte == 0x68 || finalByte == 0x6C) &&
-        params.contains(2031)) {
-      onColorSchemeMode?.call(finalByte == 0x68);
+    } else if (finalByte == 0x68 || finalByte == 0x6C) {
+      final enabled = finalByte == 0x68;
+      if (params.contains(2031)) onColorSchemeMode?.call(enabled);
+      if (params.contains(1004)) onFocusReportingMode?.call(enabled);
     }
   }
 
@@ -2355,14 +3311,161 @@ class TerminalQueryScanner {
 }
 
 class TermSink implements StringSink {
-  TermSink(this.t, {this.scanner});
+  TermSink(
+    this.t, {
+    this.scanner,
+    this.syncTimeout = const Duration(milliseconds: 100),
+  });
+
+  static const int _maxSyncBufferChars = 512 * 1024;
+  static const int _maxPendingCsi = 40;
+
   final Terminal t;
   final TerminalQueryScanner? scanner;
+  final Duration syncTimeout;
+
+  bool _syncActive = false;
+  bool get syncActive => _syncActive;
+  final StringBuffer _syncBuf = StringBuffer();
+  final StringBuffer _csiPending = StringBuffer();
+  Timer? _syncTimer;
+
+  void _deliver(String text) {
+    if (text.isEmpty) return;
+    scanner?.scan(text);
+    t.write(text);
+  }
+
+  void _emitOrBuffer(String text) {
+    if (text.isEmpty) return;
+    if (!_syncActive) {
+      _deliver(text);
+      return;
+    }
+    _syncBuf.write(text);
+    if (_syncBuf.length >= _maxSyncBufferChars) {
+      flush();
+    }
+  }
+
+  void _startSync() {
+    _syncActive = true;
+    _syncTimer?.cancel();
+    _syncTimer = Timer(syncTimeout, flush);
+  }
+
+  void _endSync() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+    _syncActive = false;
+    if (_syncBuf.isNotEmpty) {
+      final buffered = _syncBuf.toString();
+      _syncBuf.clear();
+      _deliver(buffered);
+    }
+  }
+
+  void flush() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+    final hadPending = _csiPending.isNotEmpty;
+    final pending = hadPending ? _csiPending.toString() : '';
+    if (hadPending) _csiPending.clear();
+    _syncActive = false;
+    if (_syncBuf.isNotEmpty) {
+      final buffered = _syncBuf.toString();
+      _syncBuf.clear();
+      _deliver(buffered);
+    }
+    if (pending.isNotEmpty) _deliver(pending);
+  }
+
+  void dispose() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+    _syncBuf.clear();
+    _csiPending.clear();
+    _syncActive = false;
+  }
+
+  void _handleCompletePrivateCsi(String seq, bool set) {
+    final paramsStr = seq.substring(3, seq.length - 1);
+    final parts = paramsStr.split(';');
+    if (!parts.contains('2026')) {
+      _emitOrBuffer(seq);
+      return;
+    }
+    final remaining = parts.where((p) => p != '2026').toList();
+    if (remaining.isNotEmpty) {
+      final tail = set ? 'h' : 'l';
+      _emitOrBuffer('\x1b[?${remaining.join(';')}$tail');
+    }
+    if (set) {
+      _startSync();
+    } else {
+      _endSync();
+    }
+  }
+
   @override
   void write(Object? data) {
     final text = '$data';
-    scanner?.scan(text);
-    t.write(text);
+    if (text.isEmpty) return;
+    var i = 0;
+    final len = text.length;
+    while (i < len) {
+      if (_csiPending.isEmpty) {
+        final esc = text.indexOf('\x1b', i);
+        if (esc < 0) {
+          _emitOrBuffer(text.substring(i));
+          break;
+        }
+        if (esc > i) {
+          _emitOrBuffer(text.substring(i, esc));
+        }
+        _csiPending.writeCharCode(0x1B);
+        i = esc + 1;
+        continue;
+      }
+      final ch = text.codeUnitAt(i);
+      final pLen = _csiPending.length;
+      if (pLen == 1) {
+        if (ch == 0x5B) {
+          _csiPending.writeCharCode(ch);
+          i++;
+          continue;
+        }
+      } else if (pLen == 2) {
+        if (ch == 0x3F) {
+          _csiPending.writeCharCode(ch);
+          i++;
+          continue;
+        }
+      } else if (pLen < _maxPendingCsi) {
+        if ((ch >= 0x30 && ch <= 0x39) || ch == 0x3B) {
+          _csiPending.writeCharCode(ch);
+          i++;
+          continue;
+        }
+        if (pLen > 3 && (ch == 0x68 || ch == 0x6C)) {
+          _csiPending.writeCharCode(ch);
+          final seq = _csiPending.toString();
+          _csiPending.clear();
+          _handleCompletePrivateCsi(seq, ch == 0x68);
+          i++;
+          continue;
+        }
+      }
+      final pending = _csiPending.toString();
+      _csiPending.clear();
+      _emitOrBuffer(pending);
+      if (ch == 0x1B) {
+        _csiPending.writeCharCode(0x1B);
+      } else {
+        _emitOrBuffer(String.fromCharCode(ch));
+      }
+      i++;
+    }
   }
 
   @override
@@ -2532,6 +3635,16 @@ class TerminalItalicCache {
   TextScaler? _scaler;
   double? _cellHeight;
   final Map<int, Paragraph> _cache = {};
+  final Map<(int, int), Color?> _contrastCache = {};
+
+  Color? contrastColor(Color foreground, Color background) {
+    final key = (foreground.toARGB32(), background.toARGB32());
+    if (_contrastCache.containsKey(key)) return _contrastCache[key];
+    if (_contrastCache.length >= 512) _contrastCache.clear();
+    final rescued = resolveContrastingTextColor(foreground, background);
+    _contrastCache[key] = rescued;
+    return rescued;
+  }
 
   double cellHeight(DeskTerminalStyle style, TextScaler textScaler) {
     if (_style != style || _scaler != textScaler) {
@@ -2591,6 +3704,7 @@ class TerminalItalicCache {
       p.dispose();
     }
     _cache.clear();
+    _contrastCache.clear();
     _cellHeight = null;
   }
 }
@@ -2607,11 +3721,15 @@ class TerminalItalicOverlayPainter extends CustomPainter {
     this.controller,
     this.focusNode,
     this.hoveredLink,
+    this.cursorType = TerminalCursorType.block,
+    this.searchMatches = const [],
+    this.activeSearchIndex = -1,
   });
 
   // Matches standard optical italic angle (~10.2°) for both CJK and Latin.
   static const double skewX = -0.18;
   static const double minDefaultFgContrast = 2.5;
+  static const double minTextContrast = 4.0;
   static const double minCursorContrast = 2.2;
 
   final Terminal terminal;
@@ -2623,6 +3741,9 @@ class TerminalItalicOverlayPainter extends CustomPainter {
   final TerminalController? controller;
   final FocusNode? focusNode;
   final ValueListenable<TerminalLinkMatch?>? hoveredLink;
+  final TerminalCursorType cursorType;
+  final List<TerminalSearchMatch> searchMatches;
+  final int activeSearchIndex;
 
   Color _resolveColor(int cellColor, Color fallback) {
     final type = cellColor & CellColor.typeMask;
@@ -2686,18 +3807,36 @@ class TerminalItalicOverlayPainter extends CustomPainter {
           final customItalicCell = style.customItalic && italic;
           Color? rescuedBg;
           Color? rescuedFg;
-          if (!inverse &&
-              (charCode > 0x20 || (charCode == 0x20 && underline)) &&
-              (cellData.foreground & CellColor.typeMask) == CellColor.normal &&
-              (cellData.background & CellColor.typeMask) != CellColor.normal) {
-            final bgColor = _resolveColor(
-              cellData.background,
-              theme.background,
+          final hasVisibleGlyph =
+              charCode > 0x20 || (charCode == 0x20 && underline);
+          if (hasVisibleGlyph && !isTerminalGraphicCodepoint(charCode)) {
+            final fgCell = inverse ? cellData.background : cellData.foreground;
+            final bgCell = inverse ? cellData.foreground : cellData.background;
+            final fgIsNormal = (fgCell & CellColor.typeMask) == CellColor.normal;
+            final bgIsNormal = (bgCell & CellColor.typeMask) == CellColor.normal;
+            final fgColor = _resolveColor(
+              fgCell,
+              inverse ? theme.background : theme.foreground,
             );
-            if (terminalContrastRatio(theme.foreground, bgColor) <
-                minDefaultFgContrast) {
-              rescuedBg = bgColor;
-              rescuedFg = resolveContrastingForeground(bgColor, theme);
+            final bgColor = _resolveColor(
+              bgCell,
+              inverse ? theme.foreground : theme.background,
+            );
+            final explicitIdentical =
+                !fgIsNormal && !bgIsNormal && fgColor == bgColor;
+            if (!explicitIdentical) {
+              if (!inverse && fgIsNormal && !bgIsNormal) {
+                if (terminalContrastRatio(fgColor, bgColor) < minTextContrast) {
+                  rescuedBg = bgColor;
+                  rescuedFg = resolveContrastingForeground(bgColor, theme);
+                }
+              } else {
+                final adjusted = cache.contrastColor(fgColor, bgColor);
+                if (adjusted != null) {
+                  rescuedBg = bgColor;
+                  rescuedFg = adjusted;
+                }
+              }
             }
           }
           if (customItalicCell || rescuedFg != null) {
@@ -2741,12 +3880,13 @@ class TerminalItalicOverlayPainter extends CustomPainter {
               );
               canvas.drawRect(cellRect, Paint()..color = rescuedBg);
               canvas.drawParagraph(paragraph, Offset(x, lineY));
-              if (selection != null &&
-                  selection.contains(CellOffset(col, row))) {
-                canvas.drawRect(
-                  Rect.fromLTWH(x, lineY, cellWidth * widthScale, cellHeight),
-                  Paint()..color = theme.selection,
-                );
+              final selected =
+                  selection != null &&
+                  (selection.contains(CellOffset(col, row)) ||
+                      (widthScale == 2 &&
+                          selection.contains(CellOffset(col + 1, row))));
+              if (selected) {
+                canvas.drawRect(cellRect, Paint()..color = theme.selection);
               }
               if (row == cursorRow &&
                   cursorCol >= col &&
@@ -2767,6 +3907,36 @@ class TerminalItalicOverlayPainter extends CustomPainter {
       }
     }
 
+    if (searchMatches.isNotEmpty) {
+      for (var i = 0; i < searchMatches.length; i++) {
+        final activeHit = i == activeSearchIndex;
+        final base = activeHit
+            ? theme.searchHitBackgroundCurrent
+            : theme.searchHitBackground;
+        final fill = Paint()
+          ..color = base.withValues(alpha: activeHit ? 0.42 : 0.24);
+        final border = activeHit
+            ? (Paint()
+                ..color = base.withValues(alpha: 0.9)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 1.4)
+            : null;
+        for (final seg in searchMatches[i].segments) {
+          if (seg.row < firstLine || seg.row > lastLine) continue;
+          final segY = (seg.row * cellHeight + origin.dy).truncateToDouble();
+          final left = origin.dx + seg.startCol * cellWidth;
+          final width = (seg.endCol - seg.startCol) * cellWidth;
+          if (width <= 0) continue;
+          final rrect = RRect.fromRectAndRadius(
+            Rect.fromLTWH(left, segY, width, cellHeight),
+            const Radius.circular(2),
+          );
+          canvas.drawRRect(rrect, fill);
+          if (border != null) canvas.drawRRect(rrect, border);
+        }
+      }
+    }
+
     final hovered = hoveredLink?.value;
     if (hovered != null) {
       for (final seg in hovered.segments) {
@@ -2780,7 +3950,12 @@ class TerminalItalicOverlayPainter extends CustomPainter {
           final code = cellData.content & CellContent.codepointMask;
           if (code > 0x20) {
             if ((cellData.foreground & CellColor.typeMask) != CellColor.normal) {
-              accent = _resolveColor(cellData.foreground, theme.blue);
+              final raw = _resolveColor(cellData.foreground, theme.blue);
+              final linkBg = _resolveColor(
+                cellData.background,
+                theme.background,
+              );
+              accent = cache.contrastColor(raw, linkBg) ?? raw;
             }
             break;
           }
@@ -2808,6 +3983,7 @@ class TerminalItalicOverlayPainter extends CustomPainter {
     }
 
     if (terminal.cursorVisibleMode &&
+        theme.cursor.a > 0 &&
         cursorRow >= firstLine &&
         cursorRow <= lastLine &&
         cursorCol >= 0 &&
@@ -2815,29 +3991,57 @@ class TerminalItalicOverlayPainter extends CustomPainter {
       final cursorLine = lines[cursorRow];
       if (cursorCol < cursorLine.length) {
         cursorLine.getCellData(cursorCol, cellData);
-        if ((cellData.flags & CellFlags.inverse) == 0 &&
-            (cellData.background & CellColor.typeMask) != CellColor.normal) {
-          final cursorBg = _resolveColor(cellData.background, theme.background);
-          final cursorOpaque = theme.cursor.withValues(alpha: 1.0);
-          final lowCursorContrast =
-              terminalContrastRatio(cursorOpaque, cursorBg) < minCursorContrast;
-          if (cursorCellRepainted || lowCursorContrast) {
-            final cursorColor = lowCursorContrast
-                ? resolveContrastingForeground(cursorBg, theme).withValues(
-                    alpha: theme.cursor.a > 0 ? theme.cursor.a : 0.45,
-                  )
-                : theme.cursor;
-            final cursorOrigin = Offset(
-              origin.dx + cursorCol * cellWidth,
-              (cursorRow * cellHeight + origin.dy).truncateToDouble(),
-            );
-            final paint = Paint()
-              ..color = cursorColor
-              ..strokeWidth = 1
-              ..style = (focusNode?.hasFocus ?? true)
-                  ? PaintingStyle.fill
-                  : PaintingStyle.stroke;
+        final isInverse = (cellData.flags & CellFlags.inverse) != 0;
+        final cursorBg = isInverse
+            ? _resolveColor(cellData.foreground, theme.foreground)
+            : _resolveColor(cellData.background, theme.background);
+        final hasExplicitBg =
+            isInverse ||
+            (cellData.background & CellColor.typeMask) != CellColor.normal;
+        final cursorOpaque = theme.cursor.withValues(alpha: 1.0);
+        final lowCursorContrast =
+            hasExplicitBg &&
+            terminalContrastRatio(cursorOpaque, cursorBg) < minCursorContrast;
+        if (cursorCellRepainted || lowCursorContrast) {
+          final cursorColor = lowCursorContrast
+              ? resolveContrastingForeground(cursorBg, theme).withValues(
+                  alpha: theme.cursor.a > 0 ? theme.cursor.a : 0.45,
+                )
+              : theme.cursor;
+          final cursorOrigin = Offset(
+            origin.dx + cursorCol * cellWidth,
+            (cursorRow * cellHeight + origin.dy).truncateToDouble(),
+          );
+          final focused = focusNode?.hasFocus ?? true;
+          final paint = Paint()
+            ..color = cursorColor
+            ..strokeWidth = 1;
+          if (!focused) {
+            paint.style = PaintingStyle.stroke;
             canvas.drawRect(cursorOrigin & cellSize, paint);
+          } else {
+            switch (cursorType) {
+              case TerminalCursorType.block:
+                paint.style = PaintingStyle.fill;
+                canvas.drawRect(cursorOrigin & cellSize, paint);
+              case TerminalCursorType.underline:
+                paint.strokeWidth = 2;
+                canvas.drawLine(
+                  Offset(cursorOrigin.dx, cursorOrigin.dy + cellHeight - 1),
+                  Offset(
+                    cursorOrigin.dx + cellWidth,
+                    cursorOrigin.dy + cellHeight - 1,
+                  ),
+                  paint,
+                );
+              case TerminalCursorType.verticalBar:
+                paint.strokeWidth = 2;
+                canvas.drawLine(
+                  Offset(cursorOrigin.dx + 1, cursorOrigin.dy),
+                  Offset(cursorOrigin.dx + 1, cursorOrigin.dy + cellHeight),
+                  paint,
+                );
+            }
           }
         }
       }
@@ -2852,10 +4056,27 @@ class TerminalItalicOverlayPainter extends CustomPainter {
       controller != oldDelegate.controller ||
       focusNode != oldDelegate.focusNode ||
       hoveredLink != oldDelegate.hoveredLink ||
+      cursorType != oldDelegate.cursorType ||
+      searchMatches != oldDelegate.searchMatches ||
+      activeSearchIndex != oldDelegate.activeSearchIndex ||
       theme.foreground != oldDelegate.theme.foreground ||
       theme.background != oldDelegate.theme.background ||
       theme.cursor != oldDelegate.theme.cursor ||
       theme.selection != oldDelegate.theme.selection ||
       theme.black != oldDelegate.theme.black ||
-      theme.white != oldDelegate.theme.white;
+      theme.white != oldDelegate.theme.white ||
+      theme.red != oldDelegate.theme.red ||
+      theme.green != oldDelegate.theme.green ||
+      theme.yellow != oldDelegate.theme.yellow ||
+      theme.blue != oldDelegate.theme.blue ||
+      theme.magenta != oldDelegate.theme.magenta ||
+      theme.cyan != oldDelegate.theme.cyan ||
+      theme.brightBlack != oldDelegate.theme.brightBlack ||
+      theme.brightRed != oldDelegate.theme.brightRed ||
+      theme.brightGreen != oldDelegate.theme.brightGreen ||
+      theme.brightYellow != oldDelegate.theme.brightYellow ||
+      theme.brightBlue != oldDelegate.theme.brightBlue ||
+      theme.brightMagenta != oldDelegate.theme.brightMagenta ||
+      theme.brightCyan != oldDelegate.theme.brightCyan ||
+      theme.brightWhite != oldDelegate.theme.brightWhite;
 }

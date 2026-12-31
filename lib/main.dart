@@ -44,6 +44,7 @@ part 'metrics.dart';
 part 'dock.dart';
 part 'path_bar.dart';
 part 'settings.dart';
+part 'shortcuts.dart';
 part 'sync.dart';
 part 'update.dart';
 part 'palette.dart';
@@ -52,7 +53,7 @@ part 'winter.dart';
 
 typedef L = LucideIcons;
 const mono = 'JetBrains Mono';
-const navNames = ['主机', '代理', '快捷指令', '外观与字体', '账户与同步', '已知主机', '实验性', '通用'];
+const navNames = ['主机', '代理', '快捷指令', '外观与字体', '账户与同步', '已知主机', '实验性', '通用', '快捷键'];
 const navIcons = [
   L.server,
   L.route,
@@ -62,8 +63,22 @@ const navIcons = [
   L.shieldCheck,
   L.flaskConical,
   L.settings,
+  L.keyboard,
 ];
-const settingsNavOrder = [7, 3, 4, 5, 6];
+const settingsNavOrder = [7, 3, 8, 4, 5, 6];
+const scrollbackOptions = <String, String>{
+  '5000': '5,000 行',
+  '10000': '10,000 行',
+  '20000': '20,000 行',
+  '50000': '50,000 行',
+};
+const cursorShapeOptions = <String, String>{
+  'block': '块状',
+  'bar': '竖线',
+  'underline': '下划线',
+};
+const double minTerminalFontSize = 10;
+const double maxTerminalFontSize = 26;
 const collections = ['hosts', 'proxies', 'items'];
 const gap = SizedBox(width: 8, height: 8);
 const radius = BorderRadius.all(Radius.circular(6));
@@ -258,7 +273,12 @@ class DeskApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'vkssh',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData.dark(useMaterial3: true),
+    theme: ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.light,
+      colorSchemeSeed: const Color(0xff5256db),
+      scaffoldBackgroundColor: const Color(0xfff7f8fc),
+    ),
     home: Desk(seed: seed, engine: engine),
   );
 }
@@ -289,9 +309,9 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   }
   J get ui => data['ui'];
   String get themeId {
-    final id = ui['theme'] as String? ?? 'dark';
+    final id = ui['theme'] as String? ?? defaultThemeId;
     if (id == 'custom' && ui['custom'] is J) return 'custom';
-    return builtinThemeById(id)?.id ?? 'dark';
+    return builtinThemeById(id)?.id ?? defaultThemeId;
   }
 
   J get palette => themeId == 'custom'
@@ -326,7 +346,31 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
       tone('input', dark ? const Color(0xff111315) : Colors.white);
   Color get activeBg => green.withValues(alpha: .11);
   String get font => ui['font'] ?? mono;
-  double get size => (ui['size'] ?? (compact ? 13 : 14)).toDouble();
+  double get defaultFontSize => compact ? 13 : 14;
+  double get size => (ui['size'] ?? defaultFontSize).toDouble();
+  int get scrollbackLines {
+    final raw = ui['scrollback'];
+    final parsed = raw is int
+        ? raw
+        : raw is num
+        ? raw.toInt()
+        : raw is String
+        ? int.tryParse(raw)
+        : null;
+    if (parsed == null) return 10000;
+    return parsed.clamp(1000, 100000);
+  }
+  bool get pasteConfirmEnabled => ui['pasteConfirm'] != false;
+  String get cursorShapeId {
+    final raw = ui['cursorShape'];
+    return raw is String && cursorShapeOptions.containsKey(raw) ? raw : 'block';
+  }
+  TerminalCursorType get defaultCursorShape => switch (cursorShapeId) {
+    'bar' => TerminalCursorType.verticalBar,
+    'underline' => TerminalCursorType.underline,
+    _ => TerminalCursorType.block,
+  };
+  bool get defaultCursorBlink => ui['cursorBlink'] == true;
   bool get supportsLaunchAtLogin => Platform.isWindows && core.desktopWindow;
   bool? launchAtLogin;
   bool launchAtLoginBusy = false;
@@ -395,6 +439,11 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
 
   Session? active, editOrigin;
   bool? _lastTerminalDark;
+  bool windowFocused = true;
+  String? recordingShortcutId;
+  String? shortcutError;
+  String? fontZoomHud;
+  Timer? fontZoomHudTimer;
   final cloud = SyncState();
   final updates = UpdateState();
   J creds = {}, fileDraft = {};
@@ -419,16 +468,22 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
     });
     FocusManager.instance.addEarlyKeyEventHandler(menuShortcut);
     HardwareKeyboard.instance.addHandler(terminalModifierChanged);
-    if (core.desktopWindow) {
-      exitListener = AppLifecycleListener(
-        onExitRequested: () async {
-          if (!loaded) return AppExitResponse.exit;
-          return await prepareExit()
-              ? AppExitResponse.exit
-              : AppExitResponse.cancel;
-        },
-      );
-    }
+    exitListener = AppLifecycleListener(
+      onExitRequested: core.desktopWindow
+          ? () async {
+              if (!loaded) return AppExitResponse.exit;
+              return await prepareExit()
+                  ? AppExitResponse.exit
+                  : AppExitResponse.cancel;
+            }
+          : null,
+      onStateChange: (state) {
+        final focused = state == AppLifecycleState.resumed;
+        if (windowFocused == focused) return;
+        windowFocused = focused;
+        syncTerminalFocusReports();
+      },
+    );
     if (core.desktopWindow || Platform.isMacOS) {
       platform.setMethodCallHandler((call) async {
         if (!mounted) return;
@@ -490,6 +545,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
       });
     }
     syncTerminalColorScheme();
+    syncTerminalCursorBlinks();
     refresh();
   }
 
@@ -505,6 +561,8 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
 
   void go(int i) {
     dismissEntryMenu();
+    recordingShortcutId = null;
+    shortcutError = null;
     active = null;
     editOrigin = null;
     page = i;
@@ -513,6 +571,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
     folder = '';
     query = '';
     creds = {};
+    syncTerminalFocusReports();
     refresh();
     if (i == 7 && supportsLaunchAtLogin) unawaited(updateLaunchAtLogin());
   }
@@ -531,6 +590,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   @override
   void dispose() {
     dismissEntryMenu();
+    fontZoomHudTimer?.cancel();
     exitListener?.dispose();
     if (core.desktopWindow || Platform.isMacOS) {
       platform.setMethodCallHandler(null);
@@ -567,6 +627,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
   );
   Widget txt(
     Object? v, {
+    Key? key,
     Color? c,
     double fs = 13,
     bool bold = false,
@@ -575,6 +636,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
     FontWeight? weight,
   }) => Text(
     '${v ?? ''}',
+    key: key,
     style: style(
       c: c,
       fs: fs,
@@ -787,7 +849,7 @@ class _Desk extends State<Desk> with SingleTickerProviderStateMixin {
             if (core.desktopWindow)
               SizedBox(
                 height: 43,
-                child: windowFrame(const SizedBox(), Colors.white),
+                child: windowFrame(const SizedBox(), const Color(0xff292f45)),
               ),
             Expanded(
               child: Center(

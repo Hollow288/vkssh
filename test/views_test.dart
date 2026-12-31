@@ -1506,6 +1506,9 @@ Remove-Item -LiteralPath $TempPath -Recurse -Force -ErrorAction SilentlyContinue
           expect(tv.controller!.selection, isNotNull);
           await tester.tap(view, buttons: kSecondaryButton);
           await tester.pumpAndSettle();
+          expect(find.text('确认粘贴多行内容'), findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('paste-guard-confirm')));
+          await tester.pumpAndSettle();
           expect(tv.controller!.selection, isNull);
           expect(engine.writes, ['echo hi\rwhoami']);
           engine.writes.clear();

@@ -149,7 +149,7 @@ extension _Settings on _Desk {
                 key: ValueKey(page),
                 padding: EdgeInsets.symmetric(vertical: padY, horizontal: padX),
                 children: [
-                  if (page == 6 || page == 7)
+                  if (page == 6 || page == 7 || page == 8)
                     Align(
                       alignment: Alignment.topLeft,
                       child: ConstrainedBox(
@@ -158,7 +158,12 @@ extension _Settings on _Desk {
                           txt(navNames[page], fs: 18, bold: true),
                           const SizedBox(height: 18),
                           Divider(height: 1, color: line),
-                          if (page == 6) experimental() else general(),
+                          if (page == 6)
+                            experimental()
+                          else if (page == 7)
+                            general()
+                          else
+                            shortcutsPage(),
                         ]),
                       ),
                     )
@@ -370,7 +375,7 @@ extension _Settings on _Desk {
                   btn(
                     L.minus,
                     '缩小字号',
-                    size <= 11
+                    size <= minTerminalFontSize
                         ? null
                         : () {
                             ui['size'] = size - 1;
@@ -381,7 +386,7 @@ extension _Settings on _Desk {
                   btn(
                     L.plus,
                     '放大字号',
-                    size >= 22
+                    size >= maxTerminalFontSize
                         ? null
                         : () {
                             ui['size'] = size + 1;
@@ -394,6 +399,35 @@ extension _Settings on _Desk {
           ],
         ),
       ],
+    ),
+    const SizedBox(height: 14),
+    _settingRow(
+      title: '默认光标样式',
+      subtitle: '远端程序（如 Vim / Neovim）发出的光标样式指令会临时覆盖此默认样式',
+      trailing: _settingSegmented(
+        keyPrefix: 'cursor-shape',
+        options: cursorShapeOptions,
+        selected: cursorShapeId,
+        onSelected: (v) {
+          ui['cursorShape'] = v;
+          save();
+        },
+        width: 192,
+      ),
+    ),
+    Divider(height: 1, color: line),
+    _settingRow(
+      title: '光标闪烁',
+      subtitle: '控制默认光标是否柔和闪烁（同样尊重远端 DECSCUSR 指令）',
+      trailing: _settingSwitch(
+        defaultCursorBlink,
+        () {
+          ui['cursorBlink'] = !defaultCursorBlink;
+          save();
+        },
+        key: const ValueKey('appearance-cursor-blink'),
+        label: '光标闪烁',
+      ),
     ),
   ]);
 
@@ -862,6 +896,37 @@ extension _Settings on _Desk {
         ),
         Divider(height: 1, color: line),
       ],
+      _settingRow(
+        title: '终端回滚行数',
+        subtitle: '控制新建 SSH 会话可向上翻看的历史输出行数',
+        trailing: _settingSegmented(
+          keyPrefix: 'general-scrollback',
+          options: scrollbackOptions,
+          selected: scrollbackOptions.containsKey('$scrollbackLines')
+              ? '$scrollbackLines'
+              : '10000',
+          onSelected: (v) {
+            ui['scrollback'] = int.parse(v);
+            save();
+          },
+          width: 316,
+        ),
+      ),
+      Divider(height: 1, color: line),
+      _settingRow(
+        title: '多行粘贴确认',
+        subtitle: '粘贴包含换行的文本前弹出预览确认，防止误粘贴多条命令直接执行',
+        trailing: _settingSwitch(
+          pasteConfirmEnabled,
+          () {
+            ui['pasteConfirm'] = !pasteConfirmEnabled;
+            save();
+          },
+          key: const ValueKey('general-paste-confirm'),
+          label: '多行粘贴确认',
+        ),
+      ),
+      Divider(height: 1, color: line),
       _settingRow(
         title: '版本更新',
         subtitle:

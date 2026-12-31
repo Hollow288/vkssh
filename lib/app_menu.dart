@@ -29,21 +29,21 @@ extension _AppMenu on _Desk {
           L.server,
           () => go(0),
           LogicalKeyboardKey.digit1,
-          'Ctrl+1',
+          shortcutLabel('nav.hosts'),
         ),
         action(
           'SFTP',
           L.folderOpen,
           () => start(null, true),
           LogicalKeyboardKey.digit2,
-          'Ctrl+2',
+          shortcutLabel('nav.sftp'),
         ),
         action(
           '设置',
           L.settings,
           () => go(3),
           LogicalKeyboardKey.comma,
-          'Ctrl+,',
+          shortcutLabel('nav.settings'),
         ),
       ],
       [
@@ -52,7 +52,7 @@ extension _AppMenu on _Desk {
           L.serverCog,
           () => newRecord(0),
           LogicalKeyboardKey.keyN,
-          'Ctrl+Shift+N',
+          shortcutLabel('nav.newHost'),
         ),
         action('新建代理', L.route, () => newRecord(1)),
         action('新建指令', L.squareTerminal, () => newRecord(2)),
@@ -64,7 +64,59 @@ extension _AppMenu on _Desk {
     ];
   }
 
+  bool _runGlobalShortcut(String id) {
+    switch (id) {
+      case 'nav.hosts':
+        go(0);
+        return true;
+      case 'nav.sftp':
+        start(null, true);
+        return true;
+      case 'nav.settings':
+        go(3);
+        return true;
+      case 'nav.newHost':
+        newRecord(0);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  bool _runTerminalShortcut(String id, Session s) {
+    switch (id) {
+      case 'term.copy':
+        if (!s.focus.hasPrimaryFocus) return false;
+        s.copySelection();
+        return true;
+      case 'term.paste':
+        if (!s.focus.hasPrimaryFocus) return false;
+        unawaited(pasteTerminal(s));
+        return true;
+      case 'term.find':
+        openTerminalSearch(s);
+        return true;
+      case 'term.zoomIn':
+        zoomTerminalFont(1);
+        return true;
+      case 'term.zoomOut':
+        zoomTerminalFont(-1);
+        return true;
+      case 'term.zoomReset':
+        resetTerminalFont();
+        return true;
+      case 'term.closeTab':
+        closeSession(s);
+        return true;
+      default:
+        return false;
+    }
+  }
+
   KeyEventResult menuShortcut(KeyEvent event) {
+    if (recordingShortcutId != null) {
+      return handleShortcutRecorder(event);
+    }
     if (entryMenuOverlay != null &&
         event.logicalKey == LogicalKeyboardKey.escape) {
       if (event is KeyDownEvent) dismissEntryMenu();
@@ -75,27 +127,42 @@ extension _AppMenu on _Desk {
       if (event is KeyDownEvent) openMenu!.close();
       return KeyEventResult.handled;
     }
-    final keyboard = HardwareKeyboard.instance;
+    final activeTerm = active != null && !active!.ftp ? active! : null;
+    if (activeTerm != null &&
+        activeTerm.search.open &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      if (event is KeyDownEvent) closeTerminalSearch(activeTerm);
+      return KeyEventResult.handled;
+    }
     if (!mounted ||
         !loaded ||
-        compact ||
-        !keyboard.isControlPressed ||
-        keyboard.isMetaPressed ||
-        keyboard.isAltPressed ||
         ModalRoute.of(context)?.isCurrent != true) {
       return KeyEventResult.ignored;
     }
-    for (final group in mainActions) {
-      for (final a in group) {
-        if (event.logicalKey == a.key &&
-            keyboard.isShiftPressed == (a.key == LogicalKeyboardKey.keyN)) {
-          if (event is KeyDownEvent) {
-            openMenu?.close();
-            a.run();
+    if (activeTerm != null && draft == null) {
+      final termId = matchShortcutId(event, scope: ShortcutScope.terminal);
+      if (termId != null) {
+        final requiresTermFocus =
+            termId == 'term.copy' || termId == 'term.paste';
+        if (!requiresTermFocus || activeTerm.focus.hasPrimaryFocus) {
+          if (event is KeyDownEvent ||
+              (event is KeyRepeatEvent &&
+                  (termId == 'term.zoomIn' || termId == 'term.zoomOut'))) {
+            _runTerminalShortcut(termId, activeTerm);
           }
           return KeyEventResult.handled;
         }
       }
+    }
+    if (compact) return KeyEventResult.ignored;
+    final globalId = matchShortcutId(event, scope: ShortcutScope.global);
+    if (globalId != null) {
+      if (event is KeyDownEvent) {
+        openMenu?.close();
+        _runGlobalShortcut(globalId);
+      }
+      return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
